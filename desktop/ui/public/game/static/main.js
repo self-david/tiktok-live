@@ -1,17 +1,26 @@
 import * as THREE from "three";
-import { GameBase } from "./games/GameBase.js";
-import { RobotArena } from "./games/robotArena.js";
-import { BlankGame } from "./games/blank.js";
-import { CirclesGame } from "./games/circles.js";
+import { RobotArena } from "../games/robotArena.js";
+import { BlankGame } from "../games/blank.js";
+import { CirclesGame } from "../games/circles.js";
+import { BossBattle } from "../games/bossBattle.js";
+import { RaceGame } from "../games/race.js";
 
-const API = "http://127.0.0.1:8799";
-const GAMES = { robotArena: RobotArena, blank: BlankGame, circles: CirclesGame };
+const WS_URL = "ws://127.0.0.1:8799/ws";
+const GAMES = {
+  robotArena: RobotArena,
+  circles: CirclesGame,
+  bossBattle: BossBattle,
+  race: RaceGame,
+  blank: BlankGame,
+};
 const params = new URLSearchParams(location.search);
 let gameName = params.get("game") || "robotArena";
+if (!GAMES[gameName]) gameName = "robotArena";
 
+// ---------------------------------------------------------------- renderer
 const canvas = document.getElementById("game");
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 1000);
 camera.position.set(0, 18, 22);
@@ -20,16 +29,17 @@ camera.lookAt(0, 0, 0);
 let game = null;
 function buildGame(name) {
   if (game) game.dispose?.();
-  gameName = name;
-  const Ctor = GAMES[name] || RobotArena;
+  gameName = GAMES[name] ? name : "robotArena";
+  const Ctor = GAMES[gameName];
   game = new Ctor({ scene, camera, renderer, canvas });
   game.init();
-  document.title = "TikTok LIVE Bot — " + name;
+  document.title = "Stream · " + gameName;
 }
 buildGame(gameName);
 
 function resize() {
-  const w = window.innerWidth, h = window.innerHeight;
+  const w = window.innerWidth;
+  const h = window.innerHeight;
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
@@ -38,112 +48,88 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 
-// WebSocket
-const statusEl = document.getElementById("status");
-const clientsEl = document.getElementById("clients");
-let ws;
+// --------------------------------------------------------------- websocket
+const dotEl = document.getElementById("status-dot");
+const textEl = document.getElementById("status-text");
+
+function setConnected(ok) {
+  if (dotEl) dotEl.className = "dot " + (ok ? "dot--ok" : "dot--off");
+  if (textEl) textEl.textContent = ok ? "conectado" : "reconectando…";
+}
+
+let ws = null;
+let retryTimer = null;
+
 function connect() {
-  ws = new WebSocket("ws://127.0.0.1:8799/ws");
-  ws.onopen = () => { statusEl.textContent = "conectado"; };
-  ws.onclose = () => { statusEl.textContent = "desconectado"; setTimeout(connect, 1500); };
-  ws.onmessage = (ev) => {
-    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
-    if (msg.type === "hello") {
-    } else if (msg.type === "event") {
-      game?.onEvent?.(msg.event);
-    } else if (msg.type === "action") {
-      game?.onAction?.(msg.action);
+  try {
+    ws = new WebSocket(WS_URL);
+  } catch {
+    retryTimer = setTimeout(connect, 2000);
+    return;
+  }
+  ws.onopen = () => setConnected(true);
+  ws.onerror = () => ws && ws.close();
+  ws.onclose = () => {
+    setConnected(false);
+    retryTimer = setTimeout(connect, 2000);
+  };
+  ws.onmessage = (event) => {
+    let message;
+    try {
+      message = JSON.parse(event.data);
+    } catch {
+      return;
     }
+    if (message.type === "event") game?.onEvent?.(message.event);
+    else if (message.type === "action") game?.onAction?.(message.action);
   };
 }
 connect();
 
-function post(url, body) {
-  const full = url.startsWith("http") ? url : (API + url);
-  return fetch(full, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+window.addEventListener("beforeunload", () => {
+  clearTimeout(retryTimer);
+  if (ws) ws.close();
+});
+
+// ------------------------------------------------------------ window chrome
+const closeBtn = document.getElementById("winClose");
+if (closeBtn) {
+  closeBtn.onclick = () => {
+    const tauri = window.__TAURI__;
+    if (tauri?.window?.getCurrentWindow) {
+      tauri.window.getCurrentWindow().close();
+      return;
+    }
+    window.close();
+  };
 }
 
-document.getElementById("sendGift").onclick = () => {
-  post("/api/emit", {
-    kind: "gift",
-    user: { id: "emulator", nickname: document.getElementById("nick").value || "Emulator" },
-    data: { gift: document.getElementById("giftSel").value, count: 1 },
-  });
-};
-document.getElementById("sendComment").onclick = () => {
-  post("/api/emit", {
-    kind: "comment",
-    user: { id: "emulator", nickname: document.getElementById("nick").value || "Emulator" },
-    data: { text: document.getElementById("comment").value },
-  });
-};
-document.getElementById("sendJoin").onclick = () => {
-  post("/api/emit", {
-    kind: "join",
-    user: { id: "emulator", nickname: document.getElementById("nick").value || "Emulator" },
-    data: {},
-  });
-};
-
-const winClose = document.getElementById("winClose");
-if (winClose) winClose.onclick = () => {
-  try {
-    const w = window.__TAURI__?.window?.getCurrentWindow?.();
-    if (w) { w.close(); return; }
-  } catch (e) {}
-  window.close();
-};
-
-document.getElementById("demoStart").onclick = () => post("/api/demo/start", {});
-document.getElementById("demoStop").onclick = () => post("/api/demo/stop", {});
-const ttStatus = document.getElementById("ttStatus");
-document.getElementById("ttStart").onclick = async () => {
-  const user = document.getElementById("ttUser").value.trim();
-  if (!user) { ttStatus.textContent = "TikTok: falta usuario"; return; }
-  ttStatus.textContent = "TikTok: conectando…";
-  try {
-    const r = await post("/api/tiktok/start", { user });
-    const j = await r.json();
-    ttStatus.textContent = j.ok ? "TikTok: conectado a " + (j.user || user) : "TikTok: error";
-  } catch { ttStatus.textContent = "TikTok: error"; }
-};
-document.getElementById("ttStop").onclick = async () => {
-  await post("/api/tiktok/stop", {});
-  ttStatus.textContent = "TikTok: desconectado";
-};
-
+// Camera-safe area + game switching, same keys as the web version.
 const zones = ["none", "top", "bottom", "green", "transparent"];
 let zi = 0;
-function applyZone(z) {
-  document.body.className = "zone-" + z;
+function applyZone(zone) {
+  document.body.className = "zone-" + zone;
   resize();
 }
-window.addEventListener("keydown", (e) => {
-  if (e.key === "c" || e.key === "C") {
+
+window.addEventListener("keydown", (event) => {
+  if (event.key === "c" || event.key === "C") {
     zi = (zi + 1) % zones.length;
     applyZone(zones[zi]);
   }
-  if (e.key === "g" || e.key === "G") {
+  if (event.key === "g" || event.key === "G") {
     const names = Object.keys(GAMES);
-    const i = (names.indexOf(gameName) + 1) % names.length;
-    buildGame(names[i]);
+    const index = (names.indexOf(gameName) + 1) % names.length;
+    buildGame(names[index]);
     resize();
   }
 });
 
+// --------------------------------------------------------------- animation
 const clock = new THREE.Clock();
 function loop() {
   requestAnimationFrame(loop);
-  const dt = clock.getDelta();
-  game?.update?.(dt);
+  game?.update?.(clock.getDelta());
   renderer.render(scene, camera);
 }
 loop();
-
-setInterval(async () => {
-  try {
-    const r = await fetch(API + "/api/config");
-    const j = await r.json();
-    clientsEl.textContent = "clientes: " + j.clients;
-  } catch {}
-}, 3000);

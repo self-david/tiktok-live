@@ -4,14 +4,17 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/copy-three.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/copy-three.mjs",
     "build": "vite build",
     "preview": "vite preview"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.0.0",
+    "@tauri-apps/api": "2.13.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "three": "0.160.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.1",

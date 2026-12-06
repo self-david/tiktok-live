@@ -1,13 +1,71 @@
 use std::sync::Mutex;
 
 use tauri::Manager;
+use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
-use tauri_plugin_shell::process::CommandChild;
 
 pub struct Sidecar(pub Mutex<Option<CommandChild>>);
 
+fn kill_sidecar(app: &tauri::AppHandle) {
+    if let Ok(mut guard) = app.state::<Sidecar>().0.lock() {
+        if let Some(child) = guard.take() {
+            // PyInstaller --onefile runs a bootloader plus a child process, so
+            // terminating only the direct child would orphan the engine.
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/PID", &child.pid().to_string(), "/T", "/F"])
+                    .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+                    .status();
+            }
+            let _ = child.kill();
+            log::info!("sidecar stopped");
+        }
+    }
+}
+
+fn spawn_sidecar(app: &tauri::AppHandle) -> Result<(), String> {
+    let command = app
+        .shell()
+        .sidecar("tiktok-sidecar")
+        .map_err(|err| format!("sidecar not found (run desktop/build-sidecar.ps1): {err}"))?;
+
+    let (mut rx, child) = command
+        .args(["--port", "8799"])
+        .spawn()
+        .map_err(|err| format!("could not spawn sidecar: {err}"))?;
+
+    // Drain the engine output into the app log.
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = rx.recv().await {
+            match event {
+                CommandEvent::Stdout(line) => {
+                    log::info!("[sidecar] {}", String::from_utf8_lossy(&line));
+                }
+                CommandEvent::Stderr(line) => {
+                    log::warn!("[sidecar] {}", String::from_utf8_lossy(&line));
+                }
+                CommandEvent::Terminated(status) => {
+                    log::info!("[sidecar] terminated: {status:?}");
+                    break;
+                }
+                _ => {}
+            }
+        }
+    });
+
+    *app
+        .state::<Sidecar>()
+        .0
+        .lock()
+        .map_err(|_| "sidecar lock poisoned".to_string())? = Some(child);
+    log::info!("sidecar spawned on 127.0.0.1:8799");
+    Ok(())
+}
+
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(Sidecar(Mutex::new(None)))
         .setup(|app| {
@@ -19,54 +77,19 @@ pub fn run() {
                 )?;
             }
 
-            let (mut rx, child) = app
-                .shell()
-                .sidecar("tiktok-sidecar")
-                .expect("sidecar not found")
-                .args(["--demo", "--port", "8799"])
-                .spawn()
-                .expect("failed to spawn sidecar");
-
-            // Drain sidecar stdout/stderr into logs
-            tauri::async_runtime::spawn(async move {
-                use tauri_plugin_shell::process::CommandEvent;
-                while let Some(event) = rx.recv().await {
-                    match event {
-                        CommandEvent::Stdout(line) => {
-                            log::info!("[sidecar] {}", String::from_utf8_lossy(&line));
-                        }
-                        CommandEvent::Stderr(line) => {
-                            log::warn!("[sidecar] {}", String::from_utf8_lossy(&line));
-                        }
-                        CommandEvent::Terminated(status) => {
-                            log::info!("[sidecar] terminated: {:?}", status);
-                            break;
-                        }
-                        _ => {}
-                    }
-                }
-            });
-
-            let state = app.state::<Sidecar>();
-            *state.0.lock().unwrap() = Some(child);
-            log::info!("sidecar spawned on :8799");
-
+            // A missing or broken engine must not take the UI down: the panel
+            // simply shows "Motor sin conexión".
+            if let Err(err) = spawn_sidecar(app.handle()) {
+                log::error!("{err}");
+            }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                let remaining = window.app_handle().webview_windows().len();
-                log::info!("window destroyed; remaining webviews: {}", remaining);
-                if remaining <= 1 {
-                    let state = window.state::<Sidecar>();
-                    let mut guard = state.0.lock().unwrap();
-                    if let Some(child) = guard.take() {
-                        let _ = child.kill();
-                        log::info!("sidecar killed (last window closed)");
-                    }
-                }
-            }
-        })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            kill_sidecar(app_handle);
+        }
+    });
 }

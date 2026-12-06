@@ -1,5 +1,6 @@
 # Python
 __pycache__/
+.venv/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
@@ -7,6 +8,7 @@ __pycache__/
 # Node
 node_modules/
 desktop/ui/dist/
+desktop/ui/public/game/vendor/
 
 # Rust / Tauri
 desktop/src-tauri/target/

@@ -3,9 +3,17 @@ import { GameBase } from "/games/GameBase.js";
 import { RobotArena } from "/games/robotArena.js";
 import { BlankGame } from "/games/blank.js";
 import { CirclesGame } from "/games/circles.js";
+import { BossBattle } from "/games/bossBattle.js";
+import { RaceGame } from "/games/race.js";
 
-const API = "http://127.0.0.1:8799";
-const GAMES = { robotArena: RobotArena, blank: BlankGame, circles: CirclesGame };
+const API = location.origin;
+const GAMES = {
+  robotArena: RobotArena,
+  circles: CirclesGame,
+  bossBattle: BossBattle,
+  race: RaceGame,
+  blank: BlankGame,
+};
 const params = new URLSearchParams(location.search);
 let gameName = params.get("game") || "robotArena";
 
@@ -43,7 +51,7 @@ const statusEl = document.getElementById("status");
 const clientsEl = document.getElementById("clients");
 let ws;
 function connect() {
-  ws = new WebSocket("ws://127.0.0.1:8799/ws");
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
   ws.onopen = () => { statusEl.textContent = "conectado"; };
   ws.onclose = () => { statusEl.textContent = "desconectado"; setTimeout(connect, 1500); };
   ws.onmessage = (ev) => {

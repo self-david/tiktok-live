@@ -3,16 +3,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
+import sys
 from pathlib import Path
 from typing import Any, Dict
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-ROOT = Path(__file__).resolve().parent.parent
+# Frozen (PyInstaller) builds run from the installed exe; the project layout only
+# exists while developing.
+FROZEN = bool(getattr(sys, "frozen", False))
+if FROZEN:
+    ROOT = Path(sys.executable).resolve().parent
+    CONFIG_DIR = Path(os.getenv("APPDATA") or Path.home()) / "TikTokLiveDesktop" / "config"
+else:
+    ROOT = Path(__file__).resolve().parent.parent
+    CONFIG_DIR = ROOT / "config"
+
 FRONTEND = ROOT / "frontend"
-CONFIG_DIR = ROOT / "config"
 GIFTS_PATH = CONFIG_DIR / "gifts.json"
 
 try:
@@ -21,14 +33,16 @@ try:
     from .core.logic.gift_map import load as load_gift_map, save as save_gift_map
     from .core.logic.queue import ActionQueue
     from .core.logic.processor import GiftProcessor
-    from .core.adapters.tiktok import TikTokAdapter
+    from .core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
+    from .core.events import Event, User
 except ImportError:
     from core.bus import EventBus
     from core.transport import Transport
     from core.logic.gift_map import load as load_gift_map, save as save_gift_map
     from core.logic.queue import ActionQueue
     from core.logic.processor import GiftProcessor
-    from core.adapters.tiktok import TikTokAdapter
+    from core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
+    from core.events import Event, User
 
 bus = EventBus()
 transport = Transport()
@@ -43,13 +57,54 @@ queue = ActionQueue(handler=_broadcast_action)
 processor = GiftProcessor(gift_map=gift_map, queue=queue, transport=transport)
 
 # Adapter registry (managed by bot.py / endpoints)
-active_adapter = {"obj": None, "task": None, "demo": False}
+active_adapter: Dict[str, Any] = {
+    "obj": None,
+    "task": None,
+    "demo": False,
+    "user": None,
+}
+
+USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{1,64}$")
+
+
+def _task_running() -> bool:
+    task = active_adapter.get("task")
+    return task is not None and not task.done()
+
+
+def _status() -> Dict[str, Any]:
+    adapter = active_adapter.get("obj")
+    demo_running = bool(active_adapter.get("demo")) and _task_running()
+    state = getattr(adapter, "state", "idle")
+    if demo_running and state == "idle":
+        state = "demo"
+    return {
+        "running": _task_running(),
+        "connected": bool(getattr(adapter, "connected", False)),
+        "connecting": state == "connecting",
+        "state": state,
+        "error": getattr(adapter, "last_error", None),
+        "user": active_adapter.get("user") or getattr(adapter, "unique_id", None),
+        "room_id": getattr(adapter, "room_id", None),
+        "demo": demo_running,
+        "clients": transport.count,
+    }
 
 
 def create_app() -> FastAPI:
     app = FastAPI(title="TikTok LIVE Bot")
 
-    # Serve frontend static assets
+    # The desktop UI is served by Tauri (http://tauri.localhost or the Vite dev
+    # server) and talks to this server on 127.0.0.1:8799, so it is cross-origin.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=False,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Serve frontend static assets (browser mode only; Tauri ships its own UI)
     if (FRONTEND / "static").exists():
         app.mount("/static", StaticFiles(directory=str(FRONTEND / "static")), name="static")
     if (FRONTEND / "games").exists():
@@ -58,21 +113,23 @@ def create_app() -> FastAPI:
     @app.on_event("startup")
     async def startup() -> None:
         queue.start()
-        # Forward bus events to processor
         bus.subscribe(processor.handle)
-        # Optional auto-demo adapter if requested via env
-        import os
-
         if os.getenv("DEMO", "").lower() in ("1", "true", "yes"):
             await _start_demo()
 
     @app.get("/")
-    async def index() -> FileResponse:
-        return FileResponse(str(FRONTEND / "index.html"))
+    async def index():
+        path = FRONTEND / "index.html"
+        if not path.exists():
+            return JSONResponse({"ok": True, "engine": "tiktok-live"}, status_code=200)
+        return FileResponse(str(path))
 
     @app.get("/admin")
-    async def admin() -> FileResponse:
-        return FileResponse(str(FRONTEND / "admin.html"))
+    async def admin():
+        path = FRONTEND / "admin.html"
+        if not path.exists():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return FileResponse(str(path))
 
     @app.get("/api/config")
     async def get_config() -> JSONResponse:
@@ -83,7 +140,7 @@ def create_app() -> FastAPI:
         global gift_map
         new_map = payload.get("gifts")
         if isinstance(new_map, dict):
-            gift_map = {str(k): str(v) for k, v in new_map.items()}
+            gift_map = {str(k): str(v) for k, v in new_map.items() if str(k).strip()}
             save_gift_map(GIFTS_PATH, gift_map)
             processor.update_map(gift_map)
         return JSONResponse({"ok": True, "gifts": gift_map})
@@ -91,8 +148,6 @@ def create_app() -> FastAPI:
     @app.post("/api/emit")
     async def emit(payload: Dict[str, Any]) -> JSONResponse:
         """Inject a synthetic event (used by the emulator panel)."""
-        from core.events import Event, User
-
         kind = payload.get("kind", "gift")
         user_data = payload.get("user") or {}
         user = User(
@@ -107,39 +162,50 @@ def create_app() -> FastAPI:
     @app.post("/api/demo/start")
     async def demo_start() -> JSONResponse:
         await _start_demo()
-        return JSONResponse({"ok": True, "running": active_adapter["demo"]})
+        return JSONResponse({"ok": True, **_status()})
 
     @app.post("/api/demo/stop")
     async def demo_stop() -> JSONResponse:
-        await _stop_demo()
-        return JSONResponse({"ok": True, "running": active_adapter["demo"]})
+        await _stop_adapter()
+        return JSONResponse({"ok": True, **_status()})
 
     @app.post("/api/tiktok/start")
     async def tiktok_start(payload: Dict[str, Any]) -> JSONResponse:
-        user = str(payload.get("user") or "").strip()
+        user = str(payload.get("user") or "").strip().lstrip("@")
         if not user:
-            return JSONResponse({"ok": False, "error": "missing user"}, status_code=400)
-        await _stop_demo()
-        api_key = str(payload.get("sign_api_key") or "").strip() or None
-        adapter = TikTokAdapter(bus=bus, unique_id=user, sign_api_key=api_key)
-        task = asyncio.create_task(adapter.run())
+            return JSONResponse(
+                {"ok": False, "error": "Falta el usuario de TikTok"}, status_code=400
+            )
+        if not USERNAME_RE.match(user):
+            return JSONResponse(
+                {"ok": False, "error": "Usuario inválido (solo letras, números, . y _)"},
+                status_code=400,
+            )
+        if not TIKTOK_AVAILABLE:
+            return JSONResponse(
+                {"ok": False, "error": "TikTokLive no está instalado en el motor"},
+                status_code=503,
+            )
+
+        key = str(payload.get("sign_api_key") or "").strip() or None
+        await _stop_adapter()
+        adapter = TikTokAdapter(bus=bus, unique_id=user, sign_api_key=key)
         active_adapter["obj"] = adapter
-        active_adapter["task"] = task
+        active_adapter["task"] = asyncio.create_task(adapter.run())
         active_adapter["demo"] = False
-        return JSONResponse({"ok": True, "running": True, "user": user, "has_key": bool(api_key)})
+        active_adapter["user"] = user
+        return JSONResponse(
+            {"ok": True, **_status(), "has_key": bool(key)},
+        )
 
     @app.post("/api/tiktok/stop")
     async def tiktok_stop() -> JSONResponse:
-        await _stop_demo()
-        return JSONResponse({"ok": True, "running": False})
+        await _stop_adapter()
+        return JSONResponse({"ok": True, **_status()})
 
     @app.get("/api/tiktok/status")
     async def tiktok_status() -> JSONResponse:
-        adapter = active_adapter.get("obj")
-        running = active_adapter.get("task") is not None and not active_adapter["task"].done()
-        err = getattr(adapter, "last_error", None) if adapter is not None else None
-        connected = bool(getattr(adapter, "connected", False)) if adapter is not None else False
-        return JSONResponse({"running": running, "connected": connected, "error": err, "demo": active_adapter.get("demo", False)})
+        return JSONResponse(_status())
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
@@ -150,35 +216,48 @@ def create_app() -> FastAPI:
                 await ws.receive_text()
         except WebSocketDisconnect:
             transport.disconnect(ws)
+        except Exception:
+            transport.disconnect(ws)
 
     return app
 
 
 async def _start_demo() -> None:
-    if active_adapter["demo"]:
+    if active_adapter.get("demo") and _task_running():
         return
     try:
         from .core.adapters.emulator import EmulatorAdapter
     except ImportError:
         from core.adapters.emulator import EmulatorAdapter
 
+    await _stop_adapter()
     adapter = EmulatorAdapter(bus=bus)
-    task = asyncio.create_task(adapter.run())
     active_adapter["obj"] = adapter
-    active_adapter["task"] = task
+    active_adapter["task"] = asyncio.create_task(adapter.run())
     active_adapter["demo"] = True
+    active_adapter["user"] = None
 
 
-async def _stop_demo() -> None:
-    adapter = active_adapter["obj"]
-    if adapter is not None:
-        await adapter.stop()
-    task = active_adapter["task"]
-    if task is not None and not task.done():
-        task.cancel()
+async def _stop_adapter() -> None:
+    adapter = active_adapter.get("obj")
+    task = active_adapter.get("task")
     active_adapter["obj"] = None
     active_adapter["task"] = None
     active_adapter["demo"] = False
+    active_adapter["user"] = None
+    if adapter is not None:
+        try:
+            await adapter.stop()
+        except Exception as exc:  # never block the endpoint on a bad shutdown
+            print(f"[server] adapter stop error: {exc}")
+    if task is not None and not task.done():
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
 
 
 app = create_app()

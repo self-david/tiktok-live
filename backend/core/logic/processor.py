@@ -1,16 +1,19 @@
 """Processes raw events: gift mapping, streak dedup, queueing."""
 from __future__ import annotations
 
+import time
+
 from ..events import Action, Event
 
 
 class GiftProcessor:
-    def __init__(self, gift_map: dict, queue, transport) -> None:
+    def __init__(self, gift_map: dict, queue, transport, window: float = 8.0) -> None:
         self.gift_map = gift_map
         self.queue = queue
         self.transport = transport
-        # streak tracking: (user_id, gift) -> last handled repeat count
+        # streak tracking: (user_id, gift) -> (last handled repeat count, last ts)
         self._last: dict = {}
+        self._window = window
 
     def update_map(self, gift_map: dict) -> None:
         self.gift_map = gift_map
@@ -27,17 +30,24 @@ class GiftProcessor:
         if not action_name:
             return
 
-        # Streak dedup: if the same user sends the same gift again with a higher
-        # repeat count than we already handled, treat as new; otherwise skip.
+        # Streak dedup: TikTok re-sends the same final gift with the same repeat
+        # count. Skip exact duplicates seen moments ago, but never swallow a
+        # later identical gift from the same user.
         key = (event.user.id, gift_name)
         count = int(event.data.get("count", 1) or 1)
+        now = time.time()
         last = self._last.get(key)
-        # Skip only exact duplicate finals; a different count is a new streak.
-        if last is not None and count == last:
+        if last is not None and count == last[0] and now - last[1] < self._window:
             return
-        self._last[key] = count
-        # reset tracker after a quiet period handled by time; simple reset on new gift name
-        action = Action(name=action_name, user=event.user, data={"gift": gift_name, "count": count})
+        self._last[key] = (count, now)
+
+        if len(self._last) > 500:  # keep the tracker from growing forever
+            cutoff = now - 60
+            self._last = {k: v for k, v in self._last.items() if v[1] >= cutoff}
+
+        action = Action(
+            name=action_name,
+            user=event.user,
+            data={"gift": gift_name, "count": count},
+        )
         await self.queue.enqueue(action)
-
-

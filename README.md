@@ -39,6 +39,32 @@ Editá `config/gifts.json` (o el panel web) para mapear regalo → acción. Acci
 
 Tecla `C` cambia la zona libre para tu cámara (arriba/abajo/verde/transparente/ninguna). Tecla `G` cambia de juego.
 
+## App de escritorio (Windows)
+
+La app Tauri tiene dos ventanas:
+
+1. **Panel** (`desktop/ui/`): configura el usuario de TikTok, conecta/desconecta el LIVE,
+   mapea regalos → acciones, ve la actividad en vivo y abre la ventana de stream.
+2. **Stream** (`desktop/ui/public/game/`): overlay 3D sin bordes, se abre con
+   `?game=<nombre>` y es la ventana que capturás en OBS.
+
+Compilar el motor Python como sidecar y luego la app:
+
+```bash
+powershell -ExecutionPolicy Bypass -File desktop/build-sidecar.ps1
+cd desktop/src-tauri && cargo tauri build
+```
+
+Para desarrollo:
+
+```bash
+cd desktop/ui && npm install && npm run dev   # panel en http://localhost:5173
+cd desktop/src-tauri && cargo tauri dev
+```
+
+El motor escucha en `127.0.0.1:8799`; si el sidecar no está compilado el panel
+muestra "Motor sin conexión" en lugar de cerrarse.
+
 ## Crear tu propio juego
 
 Ver `AGENTS.md`.

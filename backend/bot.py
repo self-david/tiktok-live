@@ -12,9 +12,9 @@ sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
 import uvicorn
 
 try:
-    from .server import app, bus, _start_demo, _stop_demo, active_adapter
+    from .server import app, bus, _stop_adapter, active_adapter
 except ImportError:
-    from server import app, bus, _start_demo, _stop_demo, active_adapter
+    from server import app, bus, _stop_adapter, active_adapter
 try:
     from .core.adapters.tiktok import TikTokAdapter
 except ImportError:
@@ -37,15 +37,20 @@ async def main() -> None:
     while not server.started:
         await asyncio.sleep(0.1)
 
-    adapter_task = None
     if args.user:
         adapter = TikTokAdapter(bus=bus, unique_id=args.user)
-        adapter_task = asyncio.create_task(adapter.run())
+        task = asyncio.create_task(adapter.run())
         active_adapter["obj"] = adapter
-        active_adapter["task"] = adapter_task
+        active_adapter["task"] = task
         active_adapter["demo"] = False
+        active_adapter["user"] = adapter.unique_id
         print(f"[bot] TikTok adapter started for {args.user}")
     elif args.demo:
+        try:
+            from .server import _start_demo
+        except ImportError:
+            from server import _start_demo
+
         await _start_demo()
         print("[bot] demo adapter started")
 
@@ -53,9 +58,7 @@ async def main() -> None:
     try:
         await server_task
     finally:
-        if adapter_task is not None and not adapter_task.done():
-            adapter_task.cancel()
-        await _stop_demo()
+        await _stop_adapter()
 
 
 if __name__ == "__main__":

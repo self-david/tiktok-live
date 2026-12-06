@@ -7,6 +7,8 @@ const SIDECAR = "http://127.0.0.1:8799";
 const GAMES = [
   { id: "robotArena", label: "Robot Arena" },
   { id: "circles", label: "Círculos" },
+  { id: "bossBattle", label: "Batalla del jefe" },
+  { id: "race", label: "Carrera a la meta" },
   { id: "blank", label: "Lienzo vacío" },
 ];
 
