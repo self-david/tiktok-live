@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import os
+import socket
 import sys
 
 # Make sibling imports work when run as a script
@@ -21,6 +22,23 @@ except ImportError:
     from core.adapters.tiktok import TikTokAdapter
 
 
+def find_free_port(host: str, start: int, attempts: int = 20) -> int:
+    """Return the first free TCP port starting at `start`.
+
+    If `start` is already in use, walk upwards until a free one is found so
+    the engine can start without manual intervention.
+    """
+    for offset in range(attempts):
+        port = start + offset
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind((host, port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError(f"no free port found in range {start}-{start + attempts - 1}")
+
+
 async def main() -> None:
     parser = argparse.ArgumentParser(description="TikTok LIVE bot")
     parser.add_argument("--user", help="TikTok unique id, e.g. @tu_usuario", default=os.getenv("TIKTOK_USER"))
@@ -29,7 +47,11 @@ async def main() -> None:
     parser.add_argument("--demo", action="store_true", help="Start the emulator automatically")
     args = parser.parse_args()
 
-    config = uvicorn.Config(app, host=args.host, port=args.port, log_level="info")
+    port = find_free_port(args.host, args.port)
+    if port != args.port:
+        print(f"[bot] port {args.port} was busy; using {port} instead")
+
+    config = uvicorn.Config(app, host=args.host, port=port, log_level="info")
     server = uvicorn.Server(config)
     server_task = asyncio.create_task(server.serve())
 
@@ -54,7 +76,7 @@ async def main() -> None:
         await _start_demo()
         print("[bot] demo adapter started")
 
-    print(f"[bot] open http://{args.host}:{args.port}")
+    print(f"[bot] open http://{args.host}:{port}")
     try:
         await server_task
     finally:
