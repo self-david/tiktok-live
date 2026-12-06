@@ -31,10 +31,12 @@ export class CirclesGame extends GameBase {
   _makeCircle(user) {
     const mat = new THREE.SpriteMaterial({ color: 0xffffff });
     if (user.avatar) {
-      const tex = this.texLoader.load(user.avatar, undefined, undefined, () => {
+      mat.map = this.texLoader.load(user.avatar, undefined, undefined, () => {
+        // If the image cannot be loaded, keep a colored circle instead.
+        mat.map = null;
         mat.color.set(this._colorFor(user.id));
+        mat.needsUpdate = true;
       });
-      mat.map = tex;
     } else {
       mat.color.set(this._colorFor(user.id));
     }
