@@ -5,6 +5,7 @@ import { BlankGame } from "/games/blank.js";
 import { CirclesGame } from "/games/circles.js";
 import { BossBattle } from "/games/bossBattle.js";
 import { RaceGame } from "/games/race.js";
+import { CookingGame } from "/games/cooking.js";
 
 const API = location.origin;
 const GAMES = {
@@ -12,6 +13,7 @@ const GAMES = {
   circles: CirclesGame,
   bossBattle: BossBattle,
   race: RaceGame,
+  cooking: CookingGame,
   blank: BlankGame,
 };
 const params = new URLSearchParams(location.search);
@@ -26,13 +28,17 @@ camera.position.set(0, 18, 22);
 camera.lookAt(0, 0, 0);
 
 let game = null;
+let giftMap = {};
 function buildGame(name) {
   if (game) game.dispose?.();
   gameName = name;
   const Ctor = GAMES[name] || RobotArena;
   game = new Ctor({ scene, camera, renderer, canvas });
   game.init();
+  game.setGiftMap?.(giftMap);
   document.title = "TikTok LIVE Bot — " + name;
+  window.__game = game;
+  resize();
 }
 buildGame(gameName);
 
@@ -57,6 +63,8 @@ function connect() {
   ws.onmessage = (ev) => {
     let msg; try { msg = JSON.parse(ev.data); } catch { return; }
     if (msg.type === "hello") {
+      giftMap = msg.gifts || {};
+      game?.setGiftMap?.(giftMap);
     } else if (msg.type === "event") {
       game?.onEvent?.(msg.event);
     } else if (msg.type === "action") {

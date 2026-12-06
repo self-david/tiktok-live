@@ -26,6 +26,7 @@ const GAMES = [
   { id: "circles", label: "Círculos" },
   { id: "bossBattle", label: "Batalla del jefe" },
   { id: "race", label: "Carrera a la meta" },
+  { id: "cooking", label: "Cocina LIVE" },
   { id: "blank", label: "Lienzo vacío" },
 ];
 

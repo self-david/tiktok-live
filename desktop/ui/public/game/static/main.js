@@ -4,6 +4,7 @@ import { BlankGame } from "../games/blank.js";
 import { CirclesGame } from "../games/circles.js";
 import { BossBattle } from "../games/bossBattle.js";
 import { RaceGame } from "../games/race.js";
+import { CookingGame } from "../games/cooking.js";
 
 const params = new URLSearchParams(location.search);
 
@@ -23,6 +24,7 @@ const GAMES = {
   circles: CirclesGame,
   bossBattle: BossBattle,
   race: RaceGame,
+  cooking: CookingGame,
   blank: BlankGame,
 };
 let gameName = params.get("game") || "robotArena";
@@ -38,13 +40,17 @@ camera.position.set(0, 18, 22);
 camera.lookAt(0, 0, 0);
 
 let game = null;
+let giftMap = {};
 function buildGame(name) {
   if (game) game.dispose?.();
   gameName = GAMES[name] ? name : "robotArena";
   const Ctor = GAMES[gameName];
   game = new Ctor({ scene, camera, renderer, canvas });
   game.init();
+  game.setGiftMap?.(giftMap);
   document.title = "Stream · " + gameName;
+  window.__game = game;
+  resize();
 }
 buildGame(gameName);
 
@@ -276,6 +282,8 @@ function connect() {
     }
     if (message.type === "hello") {
       if (message.settings) settings = message.settings;
+      giftMap = message.gifts || {};
+      game?.setGiftMap?.(giftMap);
       return;
     }
     if (message.type === "event") {
