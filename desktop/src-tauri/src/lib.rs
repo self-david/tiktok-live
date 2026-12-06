@@ -1,5 +1,7 @@
 use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -8,14 +10,14 @@ use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
 
 pub struct Sidecar(pub Mutex<Option<CommandChild>>);
+pub struct EnginePort(pub Mutex<u16>);
 
-const ENGINE_PORT: u16 = 8799;
+const PREFERRED_PORT: u16 = 8799;
+const PORT_RANGE_END: u16 = 8810;
 
 fn kill_sidecar(app: &tauri::AppHandle) {
     if let Ok(mut guard) = app.state::<Sidecar>().0.lock() {
         if let Some(child) = guard.take() {
-            // PyInstaller --onefile runs a bootloader plus a child process, so
-            // terminating only the direct child would orphan the engine.
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -28,10 +30,6 @@ fn kill_sidecar(app: &tauri::AppHandle) {
             log::info!("sidecar stopped");
         }
     }
-}
-
-fn port_free(port: u16) -> bool {
-    TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
 fn health_check(port: u16) -> bool {
@@ -60,38 +58,34 @@ fn health_check(port: u16) -> bool {
     response.contains("200")
 }
 
-#[cfg(windows)]
-fn free_port(port: u16) {
-    use std::os::windows::process::CommandExt;
-    let script = format!(
-        "Get-NetTCPConnection -LocalPort {} -State Listen -ErrorAction SilentlyContinue | ForEach-Object {{ Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }}",
-        port
-    );
-    let _ = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
-        .creation_flags(0x0800_0000)
-        .status();
+// Reuse a healthy engine if one is already answering on any port in the range.
+fn find_reusable_port() -> Option<u16> {
+    for port in PREFERRED_PORT..=PORT_RANGE_END {
+        if health_check(port) {
+            return Some(port);
+        }
+    }
+    None
 }
 
-#[cfg(not(windows))]
-fn free_port(port: u16) {
-    let _ = std::process::Command::new("sh")
-        .args(["-c", &format!("fuser -k {}/tcp 2>/dev/null || true", port)])
-        .status();
-}
+// Find the first port we can actually bind. We never kill other processes:
+// a port that is busy (and is not a healthy engine) is simply skipped.
 
-fn spawn_once(app: &tauri::AppHandle) -> Result<(), String> {
+fn spawn_once(
+    app: &tauri::AppHandle,
+    port: u16,
+    terminated: Arc<AtomicBool>,
+) -> Result<(), String> {
     let command = app
         .shell()
         .sidecar("tiktok-sidecar")
         .map_err(|err| format!("sidecar not found (run desktop/build-sidecar.ps1): {err}"))?;
 
     let (mut rx, child) = command
-        .args(["--port", &ENGINE_PORT.to_string()])
+        .args(["--port", &port.to_string(), "--strict"])
         .spawn()
         .map_err(|err| format!("could not spawn sidecar: {err}"))?;
 
-    // Drain the engine output into the app log.
     tauri::async_runtime::spawn(async move {
         while let Some(event) = rx.recv().await {
             match event {
@@ -103,6 +97,7 @@ fn spawn_once(app: &tauri::AppHandle) -> Result<(), String> {
                 }
                 CommandEvent::Terminated(status) => {
                     log::info!("[sidecar] terminated: {status:?}");
+                    terminated.store(true, Ordering::Relaxed);
                     break;
                 }
                 _ => {}
@@ -115,53 +110,37 @@ fn spawn_once(app: &tauri::AppHandle) -> Result<(), String> {
         .0
         .lock()
         .map_err(|_| "sidecar lock poisoned".to_string())? = Some(child);
-    log::info!("sidecar spawned on 127.0.0.1:{}", ENGINE_PORT);
+    log::info!("sidecar spawned on 127.0.0.1:{}", port);
     Ok(())
 }
 
-fn spawn_sidecar(app: &tauri::AppHandle) -> Result<(), String> {
-    // 1. Reuse an already running healthy engine instead of spawning a duplicate.
-    if health_check(ENGINE_PORT) {
-        log::info!(
-            "engine already running on 127.0.0.1:{}, reusing it",
-            ENGINE_PORT
-        );
-        return Ok(());
+fn spawn_sidecar(app: &tauri::AppHandle) -> Result<u16, String> {
+    // 1. Reuse an already running healthy engine.
+    if let Some(port) = find_reusable_port() {
+        log::info!("engine already running on 127.0.0.1:{}, reusing it", port);
+        *app.state::<EnginePort>().0.lock().map_err(|_| "port lock poisoned")? = port;
+        return Ok(port);
     }
 
     let mut last_err = String::from("unknown error");
 
-    for _attempt in 0..2 {
-        // 2. If the port is occupied by something that is not a healthy engine,
-        // free it automatically before spawning.
-        if !port_free(ENGINE_PORT) {
-            log::warn!(
-                "port {} is in use but no healthy engine responded; freeing it",
-                ENGINE_PORT
-            );
-            free_port(ENGINE_PORT);
-            std::thread::sleep(Duration::from_millis(700));
-            if !port_free(ENGINE_PORT) {
-                last_err = format!("could not free port {}", ENGINE_PORT);
-                continue;
-            }
-        }
-
-        match spawn_once(app) {
+    for port in PREFERRED_PORT..=PORT_RANGE_END {
+        let terminated = Arc::new(AtomicBool::new(false));
+        match spawn_once(app, port, terminated.clone()) {
             Ok(()) => {
-                // Wait for the engine to become ready.
-                for _ in 0..20 {
-                    std::thread::sleep(Duration::from_millis(250));
-                    if health_check(ENGINE_PORT) {
-                        return Ok(());
+                for _ in 0..30 {
+                    if terminated.load(Ordering::Relaxed) {
+                        log::warn!("sidecar exited before becoming ready on 127.0.0.1:{}", port);
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(500));
+                    if health_check(port) {
+                        *app.state::<EnginePort>().0.lock().map_err(|_| "port lock poisoned")? = port;
+                        return Ok(port);
                     }
                 }
-                // Did not become ready: tear down and retry once.
                 kill_sidecar(app);
-                last_err = format!(
-                    "engine did not become ready on 127.0.0.1:{}",
-                    ENGINE_PORT
-                );
+                last_err = format!("engine did not become ready on 127.0.0.1:{}", port);
             }
             Err(err) => {
                 last_err = err;
@@ -172,10 +151,17 @@ fn spawn_sidecar(app: &tauri::AppHandle) -> Result<(), String> {
     Err(last_err)
 }
 
+#[tauri::command]
+fn engine_port(state: tauri::State<EnginePort>) -> u16 {
+    *state.0.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .manage(Sidecar(Mutex::new(None)))
+        .manage(EnginePort(Mutex::new(PREFERRED_PORT)))
+        .invoke_handler(tauri::generate_handler![engine_port])
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -185,10 +171,9 @@ pub fn run() {
                 )?;
             }
 
-            // A missing or broken engine must not take the UI down: the panel
-            // simply shows "Motor sin conexión".
-            if let Err(err) = spawn_sidecar(app.handle()) {
-                log::error!("{err}");
+            match spawn_sidecar(app.handle()) {
+                Ok(port) => log::info!("engine ready on 127.0.0.1:{}", port),
+                Err(err) => log::error!("{err}"),
             }
             Ok(())
         })

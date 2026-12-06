@@ -5,7 +5,19 @@ import { CirclesGame } from "../games/circles.js";
 import { BossBattle } from "../games/bossBattle.js";
 import { RaceGame } from "../games/race.js";
 
-const WS_URL = "ws://127.0.0.1:8799/ws";
+const params = new URLSearchParams(location.search);
+
+async function resolvePort() {
+  const fromParam = Number(params.get("port"));
+  if (fromParam > 0) return fromParam;
+  if (window.__TAURI__?.core?.invoke) {
+    try {
+      const p = await window.__TAURI__.core.invoke("engine_port");
+      if (typeof p === "number" && p > 0) return p;
+    } catch {}
+  }
+  return 8799;
+}
 const GAMES = {
   robotArena: RobotArena,
   circles: CirclesGame,
@@ -13,7 +25,6 @@ const GAMES = {
   race: RaceGame,
   blank: BlankGame,
 };
-const params = new URLSearchParams(location.search);
 let gameName = params.get("game") || "robotArena";
 if (!GAMES[gameName]) gameName = "robotArena";
 
@@ -61,8 +72,9 @@ let ws = null;
 let retryTimer = null;
 
 function connect() {
+  const port = window.__enginePort || 8799;
   try {
-    ws = new WebSocket(WS_URL);
+    ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
   } catch {
     retryTimer = setTimeout(connect, 2000);
     return;
@@ -84,7 +96,10 @@ function connect() {
     else if (message.type === "action") game?.onAction?.(message.action);
   };
 }
-connect();
+resolvePort().then((port) => {
+  window.__enginePort = port;
+  connect();
+});
 
 window.addEventListener("beforeunload", () => {
   clearTimeout(retryTimer);

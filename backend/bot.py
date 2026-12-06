@@ -45,11 +45,19 @@ async def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--demo", action="store_true", help="Start the emulator automatically")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Bind exactly to --port (no fallback). Used by the Tauri sidecar.",
+    )
     args = parser.parse_args()
 
-    port = find_free_port(args.host, args.port)
-    if port != args.port:
-        print(f"[bot] port {args.port} was busy; using {port} instead")
+    if args.strict:
+        port = args.port
+    else:
+        port = find_free_port(args.host, args.port)
+        if port != args.port:
+            print(f"[bot] port {args.port} was busy; using {port} instead")
 
     config = uvicorn.Config(app, host=args.host, port=port, log_level="info")
     server = uvicorn.Server(config)
@@ -76,7 +84,8 @@ async def main() -> None:
         await _start_demo()
         print("[bot] demo adapter started")
 
-    print(f"[bot] open http://{args.host}:{port}")
+    print(f"[bot] ENGINE_PORT={port}", flush=True)
+    print(f"[bot] open http://{args.host}:{port}", flush=True)
     try:
         await server_task
     finally:

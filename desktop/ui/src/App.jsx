@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { invoke } from "@tauri-apps/api/core";
 import "./App.css";
 
-const SIDECAR = "http://127.0.0.1:8799";
+const DEFAULT_PORT = 8799;
 
 const GAMES = [
   { id: "robotArena", label: "Robot Arena" },
@@ -78,8 +79,21 @@ export default function App() {
   const [feed, setFeed] = useState([]);
   const [filter, setFilter] = useState("all");
   const [counts, setCounts] = useState(EMPTY_COUNTS);
+  const [enginePort, setEnginePort] = useState(DEFAULT_PORT);
+
+  // Resolve the real engine port exposed by Tauri (falls back to 8799 in browser dev).
+  useEffect(() => {
+    if (!window.__TAURI__?.core?.invoke) return;
+    invoke("engine_port")
+      .then((port) => {
+        if (typeof port === "number" && port > 0) setEnginePort(port);
+      })
+      .catch(() => {});
+  }, []);
   const [game, setGame] = useState("robotArena");
   const nextRowId = useRef(1);
+
+  const SIDECAR = `http://127.0.0.1:${enginePort}`;
 
   const state = status?.state || "idle";
   const running = Boolean(status?.running);
@@ -126,7 +140,7 @@ export default function App() {
       alive = false;
       clearInterval(id);
     };
-  }, []);
+  }, [enginePort]);
 
   // Initial gift map. Retries while the engine is still starting.
   useEffect(() => {
@@ -155,7 +169,7 @@ export default function App() {
       alive = false;
       clearTimeout(timer);
     };
-  }, []);
+  }, [enginePort]);
 
   // Live event feed.
   useEffect(() => {
@@ -165,7 +179,7 @@ export default function App() {
 
     const connect = () => {
       try {
-        socket = new WebSocket("ws://127.0.0.1:8799/ws");
+        socket = new WebSocket(`ws://127.0.0.1:${enginePort}/ws`);
       } catch {
         retry = setTimeout(connect, 2000);
         return;
@@ -207,7 +221,7 @@ export default function App() {
       clearTimeout(retry);
       if (socket) socket.close();
     };
-  }, []);
+  }, [enginePort]);
 
   const request = async (path, body) => {
     const response = await fetch(`${SIDECAR}${path}`, {
@@ -307,7 +321,7 @@ export default function App() {
 
   const launchStream = async () => {
     const label = `stream-${game}`;
-    const url = `${window.location.origin}/game/index.html?game=${encodeURIComponent(game)}`;
+    const url = `${window.location.origin}/game/index.html?game=${encodeURIComponent(game)}&port=${enginePort}`;
     try {
       if (window.__TAURI__) {
         const existing = await WebviewWindow.getByLabel(label);
@@ -358,7 +372,7 @@ export default function App() {
       {engine === "down" && (
         <div className="banner banner--bad">
           <span>
-            No se pudo conectar con el motor local en <code>127.0.0.1:8799</code>.
+            No se pudo conectar con el motor local en <code>127.0.0.1:{enginePort}</code>.
           </span>
           <button className="btn btn--ghost btn--sm" onClick={() => window.location.reload()}>
             Reintentar
@@ -598,7 +612,7 @@ export default function App() {
       </main>
 
       <footer className="footer">
-        Motor local en 127.0.0.1:8799 · el overlay reacciona a los regalos según este mapeo.
+        Motor local en 127.0.0.1:{enginePort} · el overlay reacciona a los regalos según este mapeo.
       </footer>
     </div>
   );
