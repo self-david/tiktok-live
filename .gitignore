@@ -9,11 +9,12 @@ __pycache__/
 node_modules/
 desktop/ui/dist/
 desktop/ui/public/game/vendor/
+desktop/ui/public/game/games/
 
 # Rust / Tauri
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
-desktop/src-tauri/binaries/
+desktop/src-tauri/resources/
 
 # Build artifacts
 build/

@@ -12,17 +12,6 @@
     "core:window:allow-start-dragging",
     "core:webview:allow-create-webview",
     "core:webview:allow-create-webview-window",
-    {
-      "identifier": "shell:allow-execute",
-      "allow": [
-        {
-          "name": "tiktok-sidecar",
-          "sidecar": true,
-          "args": true
-        }
-      ]
-    },
-    "shell:allow-spawn",
     "updater:default",
     "updater:allow-check",
     "updater:allow-download-and-install",

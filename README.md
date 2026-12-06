@@ -52,18 +52,19 @@ Compilar el motor Python como sidecar y luego la app:
 
 ```bash
 powershell -ExecutionPolicy Bypass -File desktop/build-sidecar.ps1
-cd desktop/src-tauri && cargo tauri build
+cd desktop/src-tauri && npx @tauri-apps/cli build
 ```
 
 Para desarrollo:
 
 ```bash
 cd desktop/ui && npm install && npm run dev   # panel en http://localhost:5173
-cd desktop/src-tauri && cargo tauri dev
+cd desktop/src-tauri && npx @tauri-apps/cli dev
 ```
 
-El motor escucha en `127.0.0.1:8799`; si el sidecar no está compilado el panel
-muestra "Motor sin conexión" en lugar de cerrarse.
+El motor se instala en la carpeta `tiktok-sidecar/` junto a la app (sin
+temporales `_MEI`) y escucha en `127.0.0.1:8799`; si el sidecar no está compilado
+el panel muestra "Motor sin conexión" en lugar de cerrarse.
 
 ## Crear tu propio juego
 

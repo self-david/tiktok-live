@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use tauri::path::BaseDirectory;
 use tauri::Manager;
 use tauri_plugin_shell::process::{CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
@@ -71,15 +72,65 @@ fn find_reusable_port() -> Option<u16> {
 // Find the first port we can actually bind. We never kill other processes:
 // a port that is busy (and is not a healthy engine) is simply skipped.
 
+// Las versiones con sidecar onefile dejaban carpetas _MEI en %TEMP%.
+// Borra solo las que son de este motor y ya tienen más de una hora.
+fn cleanup_old_engine_temp() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_name().to_string_lossy().starts_with("_MEI") {
+            continue;
+        }
+        let path = entry.path();
+        let ours = path.join("TikTokLive").exists() || path.join("TikTokLiveProto").exists();
+        if !ours {
+            continue;
+        }
+        let old = std::fs::metadata(&path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.elapsed().ok())
+            .map(|age| age.as_secs() > 3600)
+            .unwrap_or(false);
+        if old {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+fn sidecar_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let path = if cfg!(debug_assertions) {
+        // En desarrollo la carpeta vive en src-tauri/resources; en la app
+        // instalada Tauri la copia junto al ejecutable.
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("tiktok-sidecar")
+            .join("tiktok-sidecar.exe")
+    } else {
+        app.path()
+            .resolve("tiktok-sidecar/tiktok-sidecar.exe", BaseDirectory::Resource)
+            .map_err(|err| format!("no se pudo resolver el motor: {err}"))?
+    };
+    if !path.exists() {
+        return Err(format!(
+            "motor no encontrado en {} (ejecutá desktop/build-sidecar.ps1)",
+            path.display()
+        ));
+    }
+    Ok(path)
+}
+
 fn spawn_once(
     app: &tauri::AppHandle,
     port: u16,
     terminated: Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let command = app
-        .shell()
-        .sidecar("tiktok-sidecar")
-        .map_err(|err| format!("sidecar not found (run desktop/build-sidecar.ps1): {err}"))?;
+    let exe = sidecar_path(app)?;
+    let mut command = app.shell().command(&exe);
+    if let Some(dir) = exe.parent() {
+        command = command.current_dir(dir);
+    }
 
     let (mut rx, child) = command
         .args(["--port", &port.to_string(), "--strict"])
@@ -172,6 +223,8 @@ pub fn run() {
                         .build(),
                 )?;
             }
+
+            cleanup_old_engine_temp();
 
             match spawn_sidecar(app.handle()) {
                 Ok(port) => log::info!("engine ready on 127.0.0.1:{}", port),

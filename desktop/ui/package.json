@@ -1,12 +1,12 @@
 {
   "name": "tiktok-live-desktop-ui",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.2",
   "type": "module",
   "scripts": {
-    "predev": "node scripts/copy-three.mjs",
+    "predev": "node scripts/sync-assets.mjs",
     "dev": "vite",
-    "prebuild": "node scripts/copy-three.mjs",
+    "prebuild": "node scripts/sync-assets.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "tauri": "tauri"
