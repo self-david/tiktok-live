@@ -73,7 +73,7 @@ fn find_reusable_port() -> Option<u16> {
 // a port that is busy (and is not a healthy engine) is simply skipped.
 
 // Las versiones con sidecar onefile dejaban carpetas _MEI en %TEMP%.
-// Borra solo las que son de este motor y ya tienen más de una hora.
+// Solo este motor usa paquetes con TikTokLive, así que se pueden borrar todas.
 fn cleanup_old_engine_temp() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
@@ -83,17 +83,7 @@ fn cleanup_old_engine_temp() {
             continue;
         }
         let path = entry.path();
-        let ours = path.join("TikTokLive").exists() || path.join("TikTokLiveProto").exists();
-        if !ours {
-            continue;
-        }
-        let old = std::fs::metadata(&path)
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|time| time.elapsed().ok())
-            .map(|age| age.as_secs() > 3600)
-            .unwrap_or(false);
-        if old {
+        if path.join("TikTokLive").exists() || path.join("TikTokLiveProto").exists() {
             let _ = std::fs::remove_dir_all(&path);
         }
     }
