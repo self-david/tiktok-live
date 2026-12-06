@@ -2,6 +2,14 @@ import * as THREE from "three";
 import { GameBase } from "./GameBase.js";
 
 const LABEL_FONT = '600 40px system-ui, -apple-system, "Segoe UI", sans-serif';
+const LABEL_HEIGHT = 64;
+const LABEL_WORLD_HEIGHT = 0.72;
+const LABEL_OFFSET_Y = 1.45;
+const CIRCLE_SIZE = 2.2;
+const POP_MS = 420;
+const PULSE_MS = 450;
+
+const easeOut = (t) => 1 - Math.pow(1 - Math.min(1, t), 3);
 
 export class CirclesGame extends GameBase {
   init() {
@@ -59,56 +67,50 @@ export class CirclesGame extends GameBase {
   // Nickname pill drawn on a canvas, so it always points at the camera.
   _makeLabel(text) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const fontSize = 40;
-    const padX = 24;
-    const height = 64;
-
     const measure = document.createElement("canvas").getContext("2d");
     measure.font = LABEL_FONT;
-    const textWidth = Math.ceil(measure.measureText(text).width);
-    const width = textWidth + padX * 2;
+    const width = Math.ceil(measure.measureText(text).width) + 48;
 
     const canvas = document.createElement("canvas");
     canvas.width = width * dpr;
-    canvas.height = height * dpr;
+    canvas.height = LABEL_HEIGHT * dpr;
     const g = canvas.getContext("2d");
     g.scale(dpr, dpr);
     g.font = LABEL_FONT;
     g.textAlign = "center";
     g.textBaseline = "middle";
 
-    const radius = height / 2;
     g.beginPath();
-    g.moveTo(radius, 0);
-    g.lineTo(width - radius, 0);
-    g.arc(width - radius, radius, radius, -Math.PI / 2, Math.PI / 2);
-    g.lineTo(radius, height);
-    g.arc(radius, radius, radius, Math.PI / 2, -Math.PI / 2);
-    g.closePath();
+    g.roundRect(0, 0, width, LABEL_HEIGHT, LABEL_HEIGHT / 2);
     g.fillStyle = "rgba(6, 11, 24, 0.72)";
     g.fill();
     g.lineWidth = 2;
     g.strokeStyle = "rgba(150, 200, 255, 0.28)";
     g.stroke();
-
     g.fillStyle = "#ffffff";
-    g.fillText(text, width / 2, height / 2 + 1);
+    g.fillText(text, width / 2, LABEL_HEIGHT / 2 + 1);
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
-    const worldHeight = 0.72;
-    const sprite = new THREE.Sprite(
+    const label = new THREE.Sprite(
       new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false, opacity: 0 })
     );
-    sprite.userData.baseScale = new THREE.Vector2(worldHeight * (width / height), worldHeight);
-    sprite.scale.set(0, 0, 1);
-    return sprite;
+    label.userData.aspect = width / LABEL_HEIGHT;
+    label.scale.set(0, 0, 1);
+    return label;
+  }
+
+  _scaleLabel(label, k) {
+    const width = LABEL_WORLD_HEIGHT * label.userData.aspect * k;
+    label.scale.set(width, LABEL_WORLD_HEIGHT * k, 1);
   }
 
   _place(sprite) {
     sprite.position.copy(this._layout(sprite.userData.slot, sprite.userData.user.id));
-    const label = sprite.userData.label;
-    if (label) label.position.set(sprite.position.x, sprite.position.y + 1.45, sprite.position.z);
+    const { label } = sprite.userData;
+    if (label) {
+      label.position.set(sprite.position.x, sprite.position.y + LABEL_OFFSET_Y, sprite.position.z);
+    }
   }
 
   _makeCircle(user) {
@@ -128,11 +130,9 @@ export class CirclesGame extends GameBase {
 
     const name = (user.nickname || "").trim() || "invitado";
     const label = this._makeLabel(name.length > 14 ? name.slice(0, 13) + "…" : name);
-    label.userData.ownerId = user.id;
 
     sprite.userData = { user, label, born: performance.now(), slot: this.slot++ };
-    this.scene.add(sprite);
-    this.scene.add(label);
+    this.scene.add(sprite, label);
     this.circles.set(user.id, sprite);
     this._place(sprite);
     return sprite;
@@ -176,21 +176,16 @@ export class CirclesGame extends GameBase {
   update(dt) {
     const now = performance.now();
 
-    // Pop-in on join and a small bounce on the name when the user shoots.
+    // Pop-in on join, plus a small bounce on the name when the user shoots.
     for (const circle of this.circles.values()) {
-      const d = circle.userData;
-      const t = Math.min(1, (now - d.born) / 420);
-      const ease = 1 - Math.pow(1 - t, 3);
-      circle.scale.set(2.2 * ease, 2.2 * ease, 1);
+      const data = circle.userData;
+      const grow = easeOut((now - data.born) / POP_MS);
+      circle.scale.set(CIRCLE_SIZE * grow, CIRCLE_SIZE * grow, 1);
 
-      const label = d.label;
-      if (label) {
-        const pulse = d.pulseAt ? Math.max(0, 1 - (now - d.pulseAt) / 450) : 0;
-        const k = ease * (1 + 0.3 * pulse);
-        label.scale.set(label.userData.baseScale.x * k, label.userData.baseScale.y * k, 1);
-        label.material.opacity = Math.min(1, ease * 1.2);
-        label.position.set(circle.position.x, circle.position.y + 1.45, circle.position.z);
-      }
+      if (!data.label) continue;
+      const bounce = data.pulseAt ? Math.max(0, 1 - (now - data.pulseAt) / PULSE_MS) : 0;
+      this._scaleLabel(data.label, grow * (1 + 0.3 * bounce));
+      data.label.material.opacity = grow;
     }
 
     const alive = [];
@@ -211,17 +206,16 @@ export class CirclesGame extends GameBase {
     for (const circle of this.circles.values()) this._place(circle);
   }
 
+  _disposeSprite(sprite) {
+    this.scene.remove(sprite);
+    sprite.material.map?.dispose();
+    sprite.material.dispose();
+  }
+
   dispose() {
-    for (const c of this.circles.values()) {
-      const label = c.userData.label;
-      if (label) {
-        this.scene.remove(label);
-        label.material.map?.dispose();
-        label.material.dispose();
-      }
-      c.material.map?.dispose();
-      c.material.dispose();
-      this.scene.remove(c);
+    for (const circle of this.circles.values()) {
+      if (circle.userData.label) this._disposeSprite(circle.userData.label);
+      this._disposeSprite(circle);
     }
     for (const p of this.projectiles) this.scene.remove(p);
     this.circles.clear();
