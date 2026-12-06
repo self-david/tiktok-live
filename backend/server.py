@@ -26,27 +26,31 @@ else:
 
 FRONTEND = ROOT / "frontend"
 GIFTS_PATH = CONFIG_DIR / "gifts.json"
+SETTINGS_PATH = CONFIG_DIR / "settings.json"
 
 try:
     from .core.bus import EventBus
     from .core.transport import Transport
     from .core.logic.gift_map import load as load_gift_map, save as save_gift_map
+    from .core.logic.settings import load as load_settings, save as save_settings
     from .core.logic.queue import ActionQueue
     from .core.logic.processor import GiftProcessor
     from .core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
-    from .core.events import Event, User
+    from .core.events import Action, Event, User
 except ImportError:
     from core.bus import EventBus
     from core.transport import Transport
     from core.logic.gift_map import load as load_gift_map, save as save_gift_map
+    from core.logic.settings import load as load_settings, save as save_settings
     from core.logic.queue import ActionQueue
     from core.logic.processor import GiftProcessor
     from core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
-    from core.events import Event, User
+    from core.events import Action, Event, User
 
 bus = EventBus()
 transport = Transport()
 gift_map = load_gift_map(GIFTS_PATH)
+settings = load_settings(SETTINGS_PATH)
 
 
 async def _broadcast_action(action) -> None:
@@ -145,6 +149,29 @@ def create_app() -> FastAPI:
             processor.update_map(gift_map)
         return JSONResponse({"ok": True, "gifts": gift_map})
 
+    @app.get("/api/settings")
+    async def get_settings() -> JSONResponse:
+        return JSONResponse({"ok": True, "settings": settings})
+
+    @app.post("/api/settings")
+    async def set_settings(payload: Dict[str, Any]) -> JSONResponse:
+        global settings
+        raw = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+        settings = save_settings(SETTINGS_PATH, raw)
+        await transport.broadcast({"type": "settings", "settings": settings})
+        return JSONResponse({"ok": True, "settings": settings})
+
+    @app.post("/api/preview")
+    async def preview() -> JSONResponse:
+        """Broadcast a sample action so the overlay can preview animations/sounds."""
+        action = Action(
+            name="cheer",
+            user=User(id="preview", nickname="Vista previa"),
+            data={"gift": "Rose", "count": 1},
+        )
+        await transport.broadcast({"type": "action", "action": action.to_dict()})
+        return JSONResponse({"ok": True})
+
     @app.post("/api/emit")
     async def emit(payload: Dict[str, Any]) -> JSONResponse:
         """Inject a synthetic event (used by the emulator panel)."""
@@ -187,7 +214,15 @@ def create_app() -> FastAPI:
                 status_code=503,
             )
 
-        key = str(payload.get("sign_api_key") or "").strip() or None
+        key = (
+            str(payload.get("sign_api_key") or "").strip()
+            or str(settings.get("tiktok", {}).get("sign_api_key") or "").strip()
+            or None
+        )
+        settings["tiktok"]["user"] = user
+        if key:
+            settings["tiktok"]["sign_api_key"] = key
+        save_settings(SETTINGS_PATH, settings)
         await _stop_adapter()
         adapter = TikTokAdapter(bus=bus, unique_id=user, sign_api_key=key)
         active_adapter["obj"] = adapter
@@ -210,7 +245,9 @@ def create_app() -> FastAPI:
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
         await transport.connect(ws)
-        await ws.send_text(json.dumps({"type": "hello", "gifts": gift_map}))
+        await ws.send_text(
+            json.dumps({"type": "hello", "gifts": gift_map, "settings": settings})
+        )
         try:
             while True:
                 await ws.receive_text()

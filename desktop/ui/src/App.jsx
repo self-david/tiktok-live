@@ -1,9 +1,25 @@
 import React, { useEffect, useRef, useState } from "react";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
+import Settings from "./Settings";
 import "./App.css";
 
 const DEFAULT_PORT = 8799;
+
+const DEFAULT_SETTINGS = {
+  tiktok: { user: "", sign_api_key: "" },
+  overlay: { game: "robotArena" },
+  audio: { master: 0.8, muted: false },
+  sounds: {
+    join: { sound: "pop", volume: 0.6 },
+    comment: { sound: "none", volume: 0.6 },
+    gift: { sound: "none", volume: 0.8 },
+    like: { sound: "none", volume: 0.5 },
+    follow: { sound: "chime", volume: 0.7 },
+    action: { sound: "coin", volume: 0.9 },
+  },
+  animations: { enabled: true, style: "confetti", duration: 1.8, intensity: 0.8 },
+};
 
 const GAMES = [
   { id: "robotArena", label: "Robot Arena" },
@@ -71,7 +87,9 @@ export default function App() {
   const [status, setStatus] = useState(null);
   const [user, setUser] = useState("");
   const [signKey, setSignKey] = useState(() => localStorage.getItem("signKey") || "");
-  const [advanced, setAdvanced] = useState(false);
+  const [view, setView] = useState("panel");
+  const [settings, setSettings] = useState(DEFAULT_SETTINGS);
+  const [settingsMsg, setSettingsMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
   const [rows, setRows] = useState([]);
@@ -169,7 +187,7 @@ export default function App() {
 
   const state = status?.state || "idle";
   const running = Boolean(status?.running);
-  const view = STATUS_VIEW[state] || STATUS_VIEW.idle;
+  const statusView = STATUS_VIEW[state] || STATUS_VIEW.idle;
   const isDemo = Boolean(status?.demo);
 
   const pushFeed = (kind, text) => {
@@ -231,6 +249,32 @@ export default function App() {
               action,
             }))
           );
+        })
+        .catch(() => {
+          if (alive) timer = setTimeout(load, 2000);
+        });
+    };
+    load();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, [enginePort]);
+
+  // User settings (Euler key, overlay, sounds, audio).
+  useEffect(() => {
+    let alive = true;
+    let timer = null;
+    const load = () => {
+      fetch(`${SIDECAR}/api/settings`, { cache: "no-store" })
+        .then((response) => response.json())
+        .then((data) => {
+          if (!alive) return;
+          const next = data.settings || DEFAULT_SETTINGS;
+          setSettings(next);
+          if (next.tiktok?.user) setUser(next.tiktok.user);
+          if (next.tiktok?.sign_api_key) setSignKey(next.tiktok.sign_api_key);
+          if (next.overlay?.game) setGame(next.overlay.game);
         })
         .catch(() => {
           if (alive) timer = setTimeout(load, 2000);
@@ -391,6 +435,33 @@ export default function App() {
     }
   };
 
+  const saveSettings = async () => {
+    setSettingsMsg("Guardando…");
+    const next = {
+      ...settings,
+      tiktok: {
+        ...settings.tiktok,
+        user: user.trim().replace(/^@+/, ""),
+        sign_api_key: signKey.trim(),
+      },
+      overlay: { ...settings.overlay, game },
+    };
+    try {
+      const data = await request("/api/settings", { settings: next });
+      if (data.ok) {
+        setSettings(data.settings);
+        setSignKey(data.settings.tiktok.sign_api_key || "");
+        localStorage.setItem("signKey", data.settings.tiktok.sign_api_key || "");
+        setSettingsMsg("Guardado ✓");
+        setTimeout(() => setSettingsMsg(""), 2500);
+      } else {
+        setSettingsMsg("No se pudo guardar");
+      }
+    } catch {
+      setSettingsMsg("No se pudo guardar");
+    }
+  };
+
   const launchStream = async () => {
     const label = `stream-${game}`;
     const url = `${window.location.origin}/game/index.html?game=${encodeURIComponent(game)}&port=${enginePort}`;
@@ -422,7 +493,7 @@ export default function App() {
 
   const visibleFeed = feed.filter((item) => filter === "all" || item.kind === filter);
 
-  let statusText = view.text;
+  let statusText = statusView.text;
   if (state === "connected" && status?.user) statusText = `Conectado a @${status.user}`;
 
   return (
@@ -435,6 +506,20 @@ export default function App() {
             <p>Panel de control · overlay 3D</p>
           </div>
         </div>
+        <nav className="nav">
+          <button
+            className={`nav__btn ${view === "panel" ? "nav__btn--active" : ""}`}
+            onClick={() => setView("panel")}
+          >
+            Panel
+          </button>
+          <button
+            className={`nav__btn ${view === "settings" ? "nav__btn--active" : ""}`}
+            onClick={() => setView("settings")}
+          >
+            Ajustes
+          </button>
+        </nav>
         <div className="topbar__actions">
           <button
             className="btn btn--ghost btn--sm"
@@ -489,6 +574,7 @@ export default function App() {
         </div>
       )}
 
+      {view === "panel" ? (
       <main className="grid">
         <div className="col">
           <section className="card">
@@ -540,7 +626,7 @@ export default function App() {
             </div>
 
             <div className="state-line">
-              <i className={`dot dot--${view.tone}`} />
+              <i className={`dot dot--${statusView.tone}`} />
               <span className="state-line__text">{statusText}</span>
               {status?.room_id ? <span className="tag">sala {status.room_id}</span> : null}
               {isDemo ? <span className="tag tag--accent">demo</span> : null}
@@ -548,26 +634,9 @@ export default function App() {
 
             {status?.error ? <p className="error">{status.error}</p> : null}
 
-            <button className="link" onClick={() => setAdvanced((value) => !value)}>
-              {advanced ? "Ocultar opciones avanzadas" : "Opciones avanzadas"}
+            <button className="link" onClick={() => setView("settings")}>
+              Configurar API key y ajustes
             </button>
-
-            {advanced && (
-              <label className="field">
-                <span className="field__label">API key de firma · EulerStream (opcional)</span>
-                <input
-                  className="input"
-                  type="password"
-                  value={signKey}
-                  placeholder="Sign API key"
-                  spellCheck="false"
-                  onChange={(event) => setSignKey(event.target.value)}
-                />
-                <span className="hint">
-                  Sin key se usa la firma anónima, que tiene límite de solicitudes.
-                </span>
-              </label>
-            )}
           </section>
 
           <section className="card">
@@ -717,6 +786,43 @@ export default function App() {
           </section>
         </div>
       </main>
+      ) : (
+        <Settings
+          settings={settings}
+          setSettings={setSettings}
+          user={user}
+          setUser={setUser}
+          signKey={signKey}
+          setSignKey={setSignKey}
+          running={running}
+          busy={busy}
+          state={state}
+          statusText={statusText}
+          isDemo={isDemo}
+          onConnect={connectLive}
+          onDisconnect={disconnectLive}
+          onToggleDemo={toggleDemo}
+          onSave={saveSettings}
+          saveMsg={settingsMsg}
+          rows={rows}
+          editRow={editRow}
+          addRow={addRow}
+          removeRow={removeRow}
+          saveGifts={saveGifts}
+          giftMsg={saveMsg}
+          game={game}
+          setGame={setGame}
+          gameOptions={GAMES}
+          engine={engine}
+          enginePort={enginePort}
+          onPreview={() => request("/api/preview")}
+          onCheckUpdates={checkUpdates}
+          updateState={updateState}
+          updateInfo={updateInfo}
+          installUpdate={installUpdate}
+          updateProgress={updateProgress}
+        />
+      )}
 
       <footer className="footer">
         Motor local en 127.0.0.1:{enginePort} · el overlay reacciona a los regalos según este mapeo.
