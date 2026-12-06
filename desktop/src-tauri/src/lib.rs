@@ -159,6 +159,8 @@ fn engine_port(state: tauri::State<EnginePort>) -> u16 {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(Sidecar(Mutex::new(None)))
         .manage(EnginePort(Mutex::new(PREFERRED_PORT)))
         .invoke_handler(tauri::generate_handler![engine_port])

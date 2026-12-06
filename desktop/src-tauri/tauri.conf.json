@@ -2,13 +2,13 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "TikTokLiveDesktop",
   "mainBinaryName": "TikTokLiveDesktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "identifier": "com.tiktoklive.desktop",
   "build": {
     "frontendDist": "../ui/dist",
     "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "cd ../ui && npm run dev",
-    "beforeBuildCommand": "cd ../ui && npm run build"
+    "beforeDevCommand": "cd ui && npm run dev",
+    "beforeBuildCommand": "cd ui && npm run build"
   },
   "app": {
     "withGlobalTauri": true,
@@ -31,6 +31,7 @@
   },
   "bundle": {
     "externalBin": ["binaries/tiktok-sidecar"],
+    "createUpdaterArtifacts": true,
     "active": true,
     "targets": "all",
     "icon": [
@@ -40,5 +41,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhFNUIzMUFCRkIzNTQwRkQKUldUOVFEWDdxekZiamcrQ2Ywc3hRclhHcGhxSllNY0ttWnZSMkkzLzFvb1gxZkxKaFI0akkvZEYK",
+      "endpoints": [
+        "https://github.com/self-david/tiktok-live/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

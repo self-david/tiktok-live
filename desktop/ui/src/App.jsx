@@ -80,6 +80,11 @@ export default function App() {
   const [filter, setFilter] = useState("all");
   const [counts, setCounts] = useState(EMPTY_COUNTS);
   const [enginePort, setEnginePort] = useState(DEFAULT_PORT);
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateState, setUpdateState] = useState("idle"); // idle | checking | available | downloading | error
+  const [updateProgress, setUpdateProgress] = useState(0);
+  const [updateError, setUpdateError] = useState("");
+  const pendingUpdate = useRef(null);
 
   // Resolve the real engine port exposed by Tauri (falls back to 8799 in browser dev).
   useEffect(() => {
@@ -92,6 +97,73 @@ export default function App() {
   }, []);
   const [game, setGame] = useState("robotArena");
   const nextRowId = useRef(1);
+
+  // Signed auto-updates (tauri-plugin-updater). Only in the desktop app.
+  const checkUpdates = async (manual = false) => {
+    if (!window.__TAURI__) {
+      if (manual) {
+        setNotice({ tone: "bad", text: "Las actualizaciones solo están disponibles en la app de escritorio." });
+      }
+      return;
+    }
+    setUpdateState("checking");
+    setUpdateError("");
+    try {
+      const { check } = await import("@tauri-apps/plugin-updater");
+      const update = await check();
+      if (!update) {
+        pendingUpdate.current = null;
+        setUpdateInfo(null);
+        setUpdateState("idle");
+        if (manual) setNotice({ tone: "ok", text: "Ya tenés la última versión." });
+        return;
+      }
+      pendingUpdate.current = update;
+      setUpdateInfo({ version: update.version, notes: update.body || "" });
+      setUpdateState("available");
+    } catch {
+      setUpdateState("idle");
+      if (manual) setNotice({ tone: "bad", text: "No se pudo buscar actualizaciones." });
+    }
+  };
+
+  const installUpdate = async () => {
+    const update = pendingUpdate.current;
+    if (!update) return;
+    setUpdateState("downloading");
+    setUpdateProgress(0);
+    setUpdateError("");
+    try {
+      let total = 0;
+      let received = 0;
+      await update.downloadAndInstall((event) => {
+        if (event.event === "Started") {
+          total = event.data?.contentLength || 0;
+        } else if (event.event === "Progress") {
+          received += event.data?.chunkLength || 0;
+          if (total > 0) setUpdateProgress(Math.min(99, Math.round((received / total) * 100)));
+        } else if (event.event === "Finished") {
+          setUpdateProgress(100);
+        }
+      });
+      const { relaunch } = await import("@tauri-apps/plugin-process");
+      await relaunch();
+    } catch {
+      setUpdateState("error");
+      setUpdateError("No se pudo instalar la actualización. Reintentá en un momento.");
+    }
+  };
+
+  useEffect(() => {
+    if (!window.__TAURI__) return undefined;
+    const first = setTimeout(() => checkUpdates(false), 4000);
+    const interval = setInterval(() => checkUpdates(false), 6 * 60 * 60 * 1000);
+    return () => {
+      clearTimeout(first);
+      clearInterval(interval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const SIDECAR = `http://127.0.0.1:${enginePort}`;
 
@@ -363,10 +435,19 @@ export default function App() {
             <p>Panel de control · overlay 3D</p>
           </div>
         </div>
-        <span className={`pill ${engine === "ok" ? "pill--ok" : engine === "down" ? "pill--bad" : "pill--idle"}`}>
-          <i className={`dot dot--${engine === "ok" ? "ok" : engine === "down" ? "bad" : "pending"}`} />
-          {engine === "ok" ? "Motor activo" : engine === "down" ? "Motor sin conexión" : "Iniciando…"}
-        </span>
+        <div className="topbar__actions">
+          <button
+            className="btn btn--ghost btn--sm"
+            onClick={() => checkUpdates(true)}
+            disabled={updateState === "checking" || updateState === "downloading"}
+          >
+            {updateState === "checking" ? "Buscando…" : "Buscar actualizaciones"}
+          </button>
+          <span className={`pill ${engine === "ok" ? "pill--ok" : engine === "down" ? "pill--bad" : "pill--idle"}`}>
+            <i className={`dot dot--${engine === "ok" ? "ok" : engine === "down" ? "bad" : "pending"}`} />
+            {engine === "ok" ? "Motor activo" : engine === "down" ? "Motor sin conexión" : "Iniciando…"}
+          </span>
+        </div>
       </header>
 
       {engine === "down" && (
@@ -381,6 +462,32 @@ export default function App() {
       )}
 
       {notice && <div className={`banner banner--${notice.tone}`}>{notice.text}</div>}
+
+      {updateState === "available" && updateInfo && (
+        <div className="banner banner--warn">
+          <span>
+            Nueva versión <strong>v{updateInfo.version}</strong> disponible.
+          </span>
+          <button className="btn btn--primary btn--sm" onClick={installUpdate}>
+            Actualizar ahora
+          </button>
+        </div>
+      )}
+
+      {updateState === "downloading" && (
+        <div className="banner banner--pending">
+          <span>Descargando actualización… {updateProgress}%</span>
+        </div>
+      )}
+
+      {updateState === "error" && (
+        <div className="banner banner--bad">
+          <span>{updateError}</span>
+          <button className="btn btn--ghost btn--sm" onClick={installUpdate}>
+            Reintentar
+          </button>
+        </div>
+      )}
 
       <main className="grid">
         <div className="col">

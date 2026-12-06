@@ -118,7 +118,11 @@ body {
 }
 
 .banner--bad { border-color: rgba(255, 93, 108, 0.35); background: rgba(255, 93, 108, 0.1); color: #ffd5d9; }
+.banner--ok { border-color: rgba(46, 230, 168, 0.35); background: rgba(46, 230, 168, 0.1); color: #d7fff1; }
+.banner--warn { border-color: rgba(255, 196, 0, 0.35); background: rgba(255, 196, 0, 0.1); color: #fff4cc; }
+.banner--pending { border-color: rgba(120, 168, 255, 0.35); background: rgba(120, 168, 255, 0.1); color: #dbe7ff; }
 .banner code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+.topbar__actions { display: flex; align-items: center; gap: 10px; }
 
 /* ------------------------------------------------------------------- grid */
 .grid {
