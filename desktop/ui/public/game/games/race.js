@@ -21,7 +21,6 @@ export class RaceGame extends GameBase {
     this.time = 0;
     this.winner = null;
     this.resetAt = 0;
-    this.portrait = false;
     this.sparks = [];
     this.texLoader = new THREE.TextureLoader();
     this.texLoader.crossOrigin = "anonymous";
@@ -133,7 +132,6 @@ export class RaceGame extends GameBase {
       slot: this.slot++,
       progress: 0,
       born: performance.now(),
-      movedAt: 0,
     };
     this.scene.add(mesh, label);
     this.racers.set(user.id, racer);
@@ -178,7 +176,6 @@ export class RaceGame extends GameBase {
 
     const step = BASE_STEP + (BONUS[action.name] ?? DEFAULT_BONUS);
     racer.progress = Math.min(1, racer.progress + step);
-    racer.movedAt = performance.now();
     this._spark(racer.mesh.position, racer.mesh.material.color, 6);
 
     if (racer.progress >= 1) this._win(racer);
@@ -215,7 +212,6 @@ export class RaceGame extends GameBase {
     this.resetAt = 0;
     for (const racer of this.racers.values()) {
       racer.progress = 0;
-      racer.movedAt = 0;
     }
     this._layoutRacers();
   }
@@ -307,7 +303,6 @@ export class RaceGame extends GameBase {
   }
 
   onResize(w, h) {
-    this.portrait = h > w * 1.05;
     this.hud.resize(w, h);
     this._layoutRacers();
   }
