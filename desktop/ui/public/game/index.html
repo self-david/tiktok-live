@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TikTok LIVE Bot</title>
+  <link rel="stylesheet" href="static/style.css" />
+</head>
+<body class="zone-none">
+  <div id="game-wrap"><canvas id="game"></canvas></div>
+
+  <div id="hud">
+    <div id="status">conectando…</div>
+    <div id="clients"></div>
+    <a href="/admin" style="color:#88aaff;font-size:12px;">admin</a>
+  </div>
+
+  <div id="winbar">
+    <div class="winbar__drag" data-tauri-drag-region title="Arrastrar"></div>
+    <button id="winClose" class="winbar__close" title="Cerrar">×</button>
+  </div>
+
+  <div id="emulator">
+    <h3>Emulador</h3>
+    <div class="row">
+      <select id="giftSel">
+        <option>Rose</option><option>TikTok</option><option>Galaxy</option>
+        <option>Heart</option><option>Donut</option><option>GG</option>
+      </select>
+      <input id="nick" placeholder="nick" value="Emulator" />
+      <button id="sendGift">Enviar regalo</button>
+    </div>
+    <div class="row">
+      <input id="comment" placeholder="comentario" value="coreografia 1" />
+      <button id="sendComment">Comentar</button>
+      <button id="sendJoin">Simular entrada</button>
+    </div>
+    <div class="row">
+      <button id="demoStart">Iniciar demo</button>
+      <button id="demoStop">Detener demo</button>
+    </div>
+    <div class="row">
+      <input id="ttUser" placeholder="@usuario TikTok" />
+      <button id="ttStart">Conectar TikTok</button>
+      <button id="ttStop">Desconectar</button>
+    </div>
+    <div id="ttStatus" class="hint">TikTok: desconectado</div>
+    <div class="hint">Teclas: C cambia zona de cámara · G cambia juego</div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+  <script type="module" src="static/main.js"></script>
+</body>
+</html>

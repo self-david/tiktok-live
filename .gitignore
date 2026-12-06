@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Node
+node_modules/
+desktop/ui/dist/
+
+# Rust / Tauri
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
+desktop/src-tauri/binaries/
+
+# Build artifacts
+build/
+dist/
+*.spec
+
+# Freebuff / editor
+.freebuff/
+.vscode/
+.idea/
+
+# Misc
+*.log

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Admin — TikTok LIVE Bot</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <link rel="stylesheet" href="/static/admin.css" />
+</head>
+<body>
+  <main class="admin">
+    <header class="admin__head">
+      <h1>Administración</h1>
+      <a class="admin__back" href="/">← Volver al juego</a>
+    </header>
+
+    <section class="admin__card">
+      <h2>Estado</h2>
+      <p>WebSocket: <span id="status">conectando…</span></p>
+      <p>Clientes conectados: <strong id="clients">0</strong></p>
+      <div class="admin__row">
+        <button id="demoStart">Iniciar demo</button>
+        <button id="demoStop">Detener demo</button>
+      </div>
+    </section>
+
+    <section class="admin__card">
+      <h2>Mapeo regalo → acción</h2>
+      <table class="admin__table" id="giftTable">
+        <thead><tr><th>Regalo</th><th>Acción</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="admin__row">
+        <button id="addRow">Añadir fila</button>
+        <button id="saveMap" class="admin__primary">Guardar</button>
+      </div>
+      <p id="msg" class="admin__msg"></p>
+    </section>
+
+    <section class="admin__card">
+      <h2>Log en vivo</h2>
+      <pre id="log" class="admin__log"></pre>
+    </section>
+  </main>
+
+  <script type="module" src="/static/admin.js"></script>
+</body>
+</html>

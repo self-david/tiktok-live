@@ -1,0 +1,65 @@
+"""Entry point: runs the server (and optionally a TikTok adapter)."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import os
+import sys
+
+# Make sibling imports work when run as a script
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+
+import uvicorn
+
+try:
+    from .server import app, bus, _start_demo, _stop_demo, active_adapter
+except ImportError:
+    from server import app, bus, _start_demo, _stop_demo, active_adapter
+try:
+    from .core.adapters.tiktok import TikTokAdapter
+except ImportError:
+    from core.adapters.tiktok import TikTokAdapter
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(description="TikTok LIVE bot")
+    parser.add_argument("--user", help="TikTok unique id, e.g. @tu_usuario", default=os.getenv("TIKTOK_USER"))
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8787)
+    parser.add_argument("--demo", action="store_true", help="Start the emulator automatically")
+    args = parser.parse_args()
+
+    config = uvicorn.Config(app, host=args.host, port=args.port, log_level="info")
+    server = uvicorn.Server(config)
+    server_task = asyncio.create_task(server.serve())
+
+    # Wait for server to be ready
+    while not server.started:
+        await asyncio.sleep(0.1)
+
+    adapter_task = None
+    if args.user:
+        adapter = TikTokAdapter(bus=bus, unique_id=args.user)
+        adapter_task = asyncio.create_task(adapter.run())
+        active_adapter["obj"] = adapter
+        active_adapter["task"] = adapter_task
+        active_adapter["demo"] = False
+        print(f"[bot] TikTok adapter started for {args.user}")
+    elif args.demo:
+        await _start_demo()
+        print("[bot] demo adapter started")
+
+    print(f"[bot] open http://{args.host}:{args.port}")
+    try:
+        await server_task
+    finally:
+        if adapter_task is not None and not adapter_task.done():
+            adapter_task.cancel()
+        await _stop_demo()
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\n[bot] stopped")
