@@ -36,6 +36,7 @@ export default function Creator({ enginePort, engine }) {
   const [previewing, setPreviewing] = useState("");
   const [previewMsg, setPreviewMsg] = useState("");
   const [story, setStory] = useState(null);
+  const [audioMsg, setAudioMsg] = useState("");
   const [catEditing, setCatEditing] = useState(false);
   const [catDraft, setCatDraft] = useState([]);
   const [catMsg, setCatMsg] = useState("");
@@ -91,17 +92,18 @@ export default function Creator({ enginePort, engine }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api]);
 
-  // Poll while a story is being written, then refresh the saved list.
+  // Poll while a story is being written or its audio is being synthesized.
+  const audioBusy = Boolean(status?.audio?.running);
   useEffect(() => {
-    if (!status?.running) return undefined;
+    if (!status?.running && !audioBusy) return undefined;
     const id = setInterval(async () => {
-      const before = status;
+      const wasRunning = status?.running;
       await loadStatus();
-      if (before?.running) loadItems();
+      if (wasRunning) loadItems();
     }, 2000);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status?.running, api]);
+  }, [status?.running, audioBusy, api]);
 
   useEffect(() => {
     if (status && !status.running && status.percent === 100) loadItems();
@@ -206,7 +208,26 @@ export default function Creator({ enginePort, engine }) {
     }
   };
 
+  const startAudio = async () => {
+    if (!story) return;
+    setAudioMsg("");
+    try {
+      const response = await fetch(`${api}/api/stories/${encodeURIComponent(story.id)}/audio`, {
+        method: "POST",
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setAudioMsg(data.error || "No se pudo generar el audio.");
+        return;
+      }
+      setStatus((prev) => (prev ? { ...prev, audio: data.audio } : prev));
+    } catch {
+      setAudioMsg("El motor local no responde.");
+    }
+  };
+
   const openStory = async (id) => {
+    setAudioMsg("");
     try {
       const response = await fetch(`${api}/api/stories/${encodeURIComponent(id)}`, {
         cache: "no-store",
@@ -231,6 +252,11 @@ export default function Creator({ enginePort, engine }) {
   const categories = status?.categories || [];
   const running = Boolean(status?.running);
   const log = status?.log || [];
+  const audio = status?.audio;
+  const storyAudio =
+    story && audio && audio.story_id === story.id && audio.url ? audio : story?.audio;
+  const audioRunning = Boolean(story && audio?.running && audio.story_id === story.id);
+  const audioError = story && audio?.story_id === story.id ? audio?.error : "";
 
   const startCategories = () => {
     setCatDraft(categories.map((item) => ({ ...item })));
@@ -456,6 +482,23 @@ export default function Creator({ enginePort, engine }) {
             </span>
           </div>
 
+          {running && (
+            <div className="story-progress">
+              <div className="story-progress__bar">
+                <i style={{ width: `${status?.percent || 0}%` }} />
+              </div>
+              <div className="story-progress__meta">
+                <span>
+                  <strong>{status?.step || "agente"}</strong> · {status?.label || "trabajando…"}
+                </span>
+                <span>
+                  {status?.percent || 0}%
+                  {status?.retries ? ` · ${status.retries} reintento(s)` : ""}
+                </span>
+              </div>
+            </div>
+          )}
+
           {status?.error && <div className="banner banner--bad">{status.error}</div>}
           {status?.story_id && !running && !status?.error && (
             <div className="banner banner--ok">
@@ -592,6 +635,7 @@ export default function Creator({ enginePort, engine }) {
                 <span className="hint">
                   {item.category_label} · {item.scenes} escenas · {item.words} palabras ·{" "}
                   {shortDate(item.created_at)}
+                  {item.has_audio ? " · audio listo" : ""}
                 </span>
               </div>
               <div className="actions">
@@ -625,6 +669,59 @@ export default function Creator({ enginePort, engine }) {
             </div>
 
             <p className="hint">{story.premise}</p>
+
+            <div className="story-audio">
+              <div className="story-audio__head">
+                <div>
+                  <strong>Audio de la historia</strong>
+                  <span className="hint">
+                    {audioRunning
+                      ? audio?.label
+                      : storyAudio?.seconds
+                      ? `${storyAudio.seconds} s · ${(storyAudio.bytes / 1048576).toFixed(1)} MB`
+                      : "Todavía no se generó el audio de esta historia."}
+                  </span>
+                </div>
+                <div className="actions">
+                  <button
+                    className="btn btn--primary btn--sm"
+                    onClick={startAudio}
+                    disabled={audioRunning}
+                  >
+                    {audioRunning
+                      ? `Generando… ${audio?.percent || 0}%`
+                      : storyAudio?.url
+                      ? "Regenerar audio"
+                      : "Generar audio"}
+                  </button>
+                  {storyAudio?.url && !audioRunning && (
+                    <a
+                      className="btn btn--ghost btn--sm"
+                      href={`${api}/api/stories/audio/${encodeURIComponent(story.id)}.wav?download=1`}
+                      download={`${story.id}.wav`}
+                    >
+                      Exportar WAV
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {audioRunning && (
+                <div className="story-progress__bar">
+                  <i style={{ width: `${audio?.percent || 0}%` }} />
+                </div>
+              )}
+
+              {storyAudio?.url && !audioRunning && (
+                <audio
+                  key={`${storyAudio.url}-${storyAudio.updated || ""}`}
+                  controls
+                  src={`${api}${storyAudio.url}?v=${storyAudio.updated || ""}`}
+                />
+              )}
+
+              {(audioMsg || audioError) && <p className="hint">{audioMsg || audioError}</p>}
+            </div>
 
             {story.scenes?.map((scene) => (
               <div className="story-scene" key={scene.number}>
