@@ -304,6 +304,15 @@ class TTSService:
             raise RuntimeError("El motor de voz devolvió audio vacío.")
         return self._write_wav(audio.samples, int(audio.sample_rate), engine), engine
 
+    def synthesize_file(self, text: str, raw_tts: Any = None) -> Path:
+        """Synchronous synthesis for background jobs (story audio, exports)."""
+        conf = normalize_tts(raw_tts if isinstance(raw_tts, dict) else self.settings)
+        clean = " ".join(str(text or "").split())[:600]
+        if not clean:
+            raise RuntimeError("La línea está vacía.")
+        path, _ = self._synthesize(clean, conf)
+        return path
+
     async def speak(
         self, text: str, conf: Optional[Dict[str, Any]] = None, force: bool = False
     ) -> Optional[Dict[str, Any]]:

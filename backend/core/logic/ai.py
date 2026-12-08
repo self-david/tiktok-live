@@ -179,6 +179,14 @@ def json_object(raw: str) -> Dict[str, Any]:
     return data
 
 
+JSON_RETRY_NOTE = (
+    "La respuesta anterior no se pudo leer como JSON: venía cortada o mal formada. "
+    "Devolvé únicamente el objeto JSON completo, cerrando todas las llaves y comillas, "
+    "sin markdown y sin texto antes ni después. Si el texto es muy largo, acortalo "
+    "para que el JSON entre completo."
+)
+
+
 def chat_json(
     base_url: str,
     model: str,
@@ -188,31 +196,60 @@ def chat_json(
     timeout: float = 600.0,
     max_tokens: int = 900,
     temperature: float = 0.7,
+    attempts: int = 3,
 ) -> Dict[str, Any]:
-    """Ask Ollama for a JSON answer; retries without `think` if rejected."""
+    """Ask Ollama for a JSON answer.
+
+    A truncated or malformed answer (the model ran out of tokens, or closed a
+    string wrong) is not fatal: the previous reply is sent back with a short
+    note and the model gets another chance, with a slightly larger token budget.
+    `think` is dropped for models that reject it.
+    """
     url = str(base_url).rstrip("/") + "/api/chat"
-    payload: Dict[str, Any] = {
-        "model": model,
-        "stream": False,
-        "format": "json",
-        # Los modelos con razonamiento gastarían los tokens en `thinking`.
-        "think": False,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "options": {"temperature": temperature, "num_predict": max_tokens},
-    }
-    try:
-        raw = post_json(url, payload, timeout)
-    except RuntimeError as exc:
-        if "think" not in str(exc).lower():
-            raise
-        payload.pop("think", None)
-        raw = post_json(url, payload, timeout)
-    message = raw.get("message") or {}
-    content = message.get("content") if isinstance(message, dict) else ""
-    return json_object(str(content or ""))
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    predict = max(64, int(max_tokens))
+    last_error: Optional[Exception] = None
+    for attempt in range(max(1, attempts)):
+        payload: Dict[str, Any] = {
+            "model": model,
+            "stream": False,
+            "format": "json",
+            # Los modelos con razonamiento gastarían los tokens en `thinking`.
+            "think": False,
+            "messages": messages,
+            "options": {"temperature": temperature, "num_predict": predict},
+        }
+        try:
+            raw = post_json(url, payload, timeout)
+        except RuntimeError as exc:
+            if "think" in str(exc).lower() and "think" in payload:
+                payload.pop("think", None)
+                raw = post_json(url, payload, timeout)
+            else:
+                last_error = exc
+                if attempt + 1 >= attempts:
+                    raise
+                time.sleep(1.0)
+                continue
+        message = raw.get("message") or {}
+        content = message.get("content") if isinstance(message, dict) else ""
+        try:
+            return json_object(str(content or ""))
+        except RuntimeError as exc:
+            last_error = exc
+            if attempt + 1 >= attempts:
+                break
+            messages = messages + [
+                {"role": "assistant", "content": str(content or "")[:4000]},
+                {"role": "user", "content": JSON_RETRY_NOTE},
+            ]
+            # El JSON suele cortarse por longitud: damos más margen al reintento.
+            predict = min(8000, max(predict + 400, int(predict * 1.5)))
+            time.sleep(0.5)
+    raise RuntimeError(f"{last_error} (reintentos agotados)")
 
 
 def _same_model(left: str, right: str) -> bool:

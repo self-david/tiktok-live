@@ -31,11 +31,13 @@ HTTP:
 - `POST /api/tts/download` body `{ engine }` → descarga el modelo de voz en segundo plano
 - `POST /api/tts/test` body `{ tts, text? }` → genera un WAV de prueba y devuelve su URL
 - `GET /api/tts/audio/<archivo>.wav` → audio sintetizado (se borra a los 10 minutos)
-- `GET /api/stories/status` → estado del creador: categorías, progreso, log de agentes y carpeta
+- `GET /api/stories/status` → estado del creador: categorías, progreso (`step`, `label`, `percent`, `retries`), audio (`audio`), log de agentes y carpeta
 - `POST /api/stories/create` body `{ title?, description, prompt, category, scenes, model?, participants: [{name, voice, role, personality}] }` → inicia la generación en segundo plano
 - `POST /api/stories/categories` body `{ categories: [{id, label, brief, prompt}] }` → guarda las categorías (y su system prompt); devuelve la lista normalizada
-- `GET /api/stories` → historias guardadas (`{ ok, items: [{id, title, category_label, created_at, scenes, lines, words, file}] }`)
-- `GET /api/stories/<id>` → historia completa (JSON del archivo)
+- `POST /api/stories/<id>/audio` → sintetiza todas las líneas de la historia en un solo WAV (en segundo plano; el progreso sale en `audio` de `/api/stories/status`)
+- `GET /api/stories/audio/<archivo>.wav` → audio de una historia; con `?download=1` se descarga como archivo (`Content-Disposition: attachment`)
+- `GET /api/stories` → historias guardadas (`{ ok, items: [{id, title, category_label, created_at, scenes, lines, words, file, has_audio}] }`)
+- `GET /api/stories/<id>` → historia completa (JSON del archivo) más `audio: { url, seconds, bytes, updated }`
 - `DELETE /api/stories/<id>` → borra el archivo
 - `WS /ws`
 

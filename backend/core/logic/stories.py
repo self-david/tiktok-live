@@ -21,14 +21,18 @@ import re
 import threading
 import time
 import uuid
+import wave
+from array import array
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 try:
     from .ai import chat_json, get_json
+    from .settings import TTS_VOICES
 except ImportError:  # PyInstaller / direct script mode
     from core.logic.ai import chat_json, get_json
+    from core.logic.settings import TTS_VOICES
 
 DEFAULT_CATEGORIES: List[Dict[str, str]] = [
     {
@@ -84,6 +88,10 @@ DEFAULT_CATEGORIES: List[Dict[str, str]] = [
 DEFAULT_SCENES = 4
 MAX_SCENES = 8
 MAX_PARTICIPANTS = 8
+# Pausa entre líneas al unir el audio de una historia, en segundos.
+AUDIO_GAP = 0.35
+# Cada agente se reintenta: un JSON roto no debe tirar abajo toda la historia.
+AGENT_ATTEMPTS = 3
 # The creator prefers a small model: a story needs many calls and a local 3B
 # answers several times faster than a 8 GB one, with no visible loss here.
 FAST_MODELS = (
@@ -158,17 +166,42 @@ def _normalize_categories(raw: Any) -> List[Dict[str, str]]:
     return out or [dict(item) for item in DEFAULT_CATEGORIES]
 
 
+def _resample(samples: array, rate: int, target: int) -> array:
+    """Bring a mono 16-bit chunk to the story sample rate."""
+    if not samples or rate == target:
+        return samples
+    try:
+        import audioop  # type: ignore
+
+        converted, _ = audioop.ratecv(samples.tobytes(), 2, 1, rate, target, None)
+        return array("h", converted)
+    except Exception:
+        pass
+    ratio = rate / float(target)
+    size = max(1, int(len(samples) / ratio))
+    out = array("h", bytes(2 * size))
+    for i in range(size):
+        out[i] = samples[min(len(samples) - 1, int(i * ratio))]
+    return out
+
+
 class StoryService:
     """Runs the agent pipeline in a thread and stores the finished stories."""
 
     def __init__(
-        self, stories_dir: Path, ai: Any, categories_path: Optional[Path] = None
+        self,
+        stories_dir: Path,
+        ai: Any,
+        categories_path: Optional[Path] = None,
+        tts: Any = None,
     ) -> None:
         self.dir = Path(stories_dir)
         self.ai = ai
+        self.tts = tts
         self.categories_path = Path(categories_path) if categories_path else None
         self._lock = threading.Lock()
         self._state: Dict[str, Any] = self._empty_state()
+        self._audio: Dict[str, Any] = self._empty_audio()
         self._categories = self._load_categories()
 
     @staticmethod
@@ -178,9 +211,26 @@ class StoryService:
             "step": "",
             "label": "",
             "percent": 0,
+            "started": 0.0,
+            "retries": 0,
             "story_id": None,
             "error": None,
             "log": [],
+        }
+
+    @staticmethod
+    def _empty_audio() -> Dict[str, Any]:
+        return {
+            "running": False,
+            "story_id": None,
+            "percent": 0,
+            "label": "",
+            "line": 0,
+            "lines": 0,
+            "url": None,
+            "seconds": 0.0,
+            "error": None,
+            "updated": 0.0,
         }
 
     # ----------------------------------------------------------------- status
@@ -188,6 +238,8 @@ class StoryService:
         with self._lock:
             state = {**self._state, "log": list(self._state["log"])}
         installed = self.installed_models()
+        with self._lock:
+            state["audio"] = dict(self._audio)
         state["categories"] = self.categories()
         state["dir"] = str(self.dir)
         state["count"] = len(self.list())
@@ -306,9 +358,25 @@ class StoryService:
         with self._lock:
             if self._state["running"]:
                 raise RuntimeError("Ya hay una historia generándose. Esperá a que termine.")
-            self._state = {**self._empty_state(), "running": True}
+            self._state = {**self._empty_state(), "running": True, "started": time.time()}
         threading.Thread(target=self._run, args=(request,), daemon=True).start()
         return self.status()
+
+    def _ask(self, agent: str, what: str, call):
+        """Run one agent, retrying instead of ending the whole story."""
+        for attempt in range(1, AGENT_ATTEMPTS + 1):
+            try:
+                return call()
+            except Exception as exc:
+                if attempt >= AGENT_ATTEMPTS:
+                    raise
+                with self._lock:
+                    self._state["retries"] = int(self._state.get("retries") or 0) + 1
+                self._log(
+                    agent,
+                    f"{what} Reintento {attempt + 1}/{AGENT_ATTEMPTS}: {_text(exc, 160)}",
+                )
+                time.sleep(1.0)
 
     # --------------------------------------------------------------- pipeline
     def _outline(
@@ -483,6 +551,27 @@ class StoryService:
             "problems": problems[:8],
         }
 
+    def _review_safe(
+        self,
+        kind: str,
+        request: Dict[str, Any],
+        outline: Dict[str, Any],
+        scene: Dict[str, Any],
+        base: str,
+        model: str,
+    ) -> Dict[str, Any]:
+        """A failed review keeps the scene; it must not end the story."""
+        agent = "critico" if kind == "narrativa" else "personajes"
+        try:
+            return self._ask(
+                agent,
+                f"La revisión de {kind} no respondió bien.",
+                lambda: self._review(kind, request, outline, scene, base, model),
+            )
+        except Exception as exc:
+            self._log(agent, f"Se salteó la revisión de {kind}: {_text(exc, 160)}")
+            return {"ok": True, "problems": []}
+
     def _run(self, request: Dict[str, Any]) -> None:
         started = time.time()
         base = self.base_url()
@@ -500,29 +589,61 @@ class StoryService:
                 self._log(agent, text, int(done * 95 / total))
 
             self._log("arquitecto", "Armando premisa, personajes y escenas…", 2)
-            outline = self._outline(request, base, model)
+            outline = self._ask(
+                "arquitecto",
+                "El arquitecto no pudo cerrar el esqueleto.",
+                lambda: self._outline(request, base, model),
+            )
             if len(outline["escenas"]) < request["scenes"]:
                 self._log(
                     "arquitecto",
                     f"Devolvió {len(outline['escenas'])} de {request['scenes']} escenas; se pide de nuevo…",
                 )
-                retry = self._outline(request, base, model, strict=True)
-                if len(retry["escenas"]) > len(outline["escenas"]):
+                try:
+                    retry = self._ask(
+                        "arquitecto",
+                        "El arquitecto no completó las escenas que faltaban.",
+                        lambda: self._outline(request, base, model, strict=True),
+                    )
+                except Exception:
+                    retry = None
+                if retry and len(retry["escenas"]) > len(outline["escenas"]):
                     outline = retry
                 self._log("arquitecto", f"Quedaron {len(outline['escenas'])} escenas.")
             title = request["title"] or outline["titulo"] or "Historia sin título"
             bump("arquitecto", f"Esqueleto listo: {len(outline['escenas'])} escenas.")
 
             scenes: List[Dict[str, Any]] = []
+            total_scenes = len(outline["escenas"])
             for index, raw_scene in enumerate(outline["escenas"], start=1):
                 scene_ref = dict(raw_scene)
                 scene_ref.setdefault("numero", index)
-                self._log("guionista", f"Escribiendo la escena {index}…")
-                scene = self._scene_lines(request, outline, scene_ref, base, model)
+                scene_title = _text(scene_ref.get("titulo"), 80) or f"escena {index}"
+                self._log(
+                    "guionista",
+                    f"Escribiendo la escena {index} de {total_scenes} ({scene_title})…",
+                )
+                try:
+                    scene = self._ask(
+                        "guionista",
+                        f"El guionista no cerró la escena {index}.",
+                        lambda: self._scene_lines(request, outline, scene_ref, base, model),
+                    )
+                except Exception as exc:
+                    self._log(
+                        "guionista",
+                        f"La escena {index} quedó afuera tras los reintentos: {_text(exc, 160)}",
+                    )
+                    bump("guionista", f"Escena {index} salteada.")
+                    continue
                 bump("guionista", f"Escena {index}: {len(scene['lines'])} líneas.")
 
-                narrative = self._review("narrativa", request, outline, scene, base, model)
-                characters = self._review("personajes", request, outline, scene, base, model)
+                narrative = self._review_safe(
+                    "narrativa", request, outline, scene, base, model
+                )
+                characters = self._review_safe(
+                    "personajes", request, outline, scene, base, model
+                )
                 bump(
                     "critico",
                     f"Escena {index}: {len(narrative['problems'])} problemas de narrativa.",
@@ -542,10 +663,21 @@ class StoryService:
                     bump("editor", f"Escena {index} sin cambios.")
                 else:
                     self._log("editor", f"Corrigiendo la escena {index}…")
-                    fixed = self._scene_lines(
-                        request, outline, scene_ref, base, model,
-                        problems=problems, previous=scene,
-                    )
+                    try:
+                        fixed = self._ask(
+                            "editor",
+                            f"El editor no cerró la escena {index}.",
+                            lambda: self._scene_lines(
+                                request, outline, scene_ref, base, model,
+                                problems=problems, previous=scene,
+                            ),
+                        )
+                    except Exception as exc:
+                        self._log(
+                            "editor",
+                            f"La escena {index} se queda como estaba: {_text(exc, 160)}",
+                        )
+                        fixed = {"revised": False}
                     review["edited"] = fixed.get("revised") is not False
                     if review["edited"]:
                         fixed["review"] = review
@@ -558,6 +690,11 @@ class StoryService:
                         )
                 scenes.append(scene)
 
+            if not scenes:
+                raise RuntimeError(
+                    "Ninguna escena se pudo escribir después de los reintentos. "
+                    "Probá con otra descripción o con un modelo más grande."
+                )
             story = self._assemble(request, outline, title, scenes, model, started)
             path = self.save(story)
             story_id = story["id"]
@@ -625,6 +762,130 @@ class StoryService:
             },
         }
 
+    # ------------------------------------------------------------------ audio
+    @staticmethod
+    def _engine_for(voice: str) -> str:
+        for engine, voices in TTS_VOICES.items():
+            if voice in voices:
+                return engine
+        return "kokoro"
+
+    def audio_path(self, story_id: str) -> Path:
+        self._path(story_id)  # valida el identificador
+        return self.dir / "audio" / f"{story_id}.wav"
+
+    def audio_info(self, story_id: str) -> Dict[str, Any]:
+        try:
+            path = self.audio_path(story_id)
+        except ValueError:
+            return {"url": None, "seconds": 0.0, "bytes": 0, "updated": 0.0}
+        if not path.exists():
+            return {"url": None, "seconds": 0.0, "bytes": 0, "updated": 0.0}
+        seconds = 0.0
+        try:
+            with wave.open(str(path), "rb") as handle:
+                rate = handle.getframerate() or 24000
+                seconds = handle.getnframes() / rate
+        except Exception:
+            seconds = 0.0
+        stat = path.stat()
+        return {
+            "url": f"/api/stories/audio/{path.name}",
+            "seconds": round(seconds, 1),
+            "bytes": stat.st_size,
+            "updated": stat.st_mtime,
+        }
+
+    def audio_status(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self._audio)
+
+    def start_audio(self, story_id: str) -> Dict[str, Any]:
+        """Synthesize the whole story into one WAV, in a background thread."""
+        if self.tts is None:
+            raise RuntimeError("El motor de voz no está disponible.")
+        story = self.load(story_id)
+        with self._lock:
+            if self._audio["running"]:
+                raise RuntimeError("Ya se está generando un audio. Esperá a que termine.")
+            self._audio = {
+                **self._empty_audio(),
+                "running": True,
+                "story_id": story_id,
+                "label": "Preparando las voces…",
+            }
+        threading.Thread(target=self._render_audio, args=(story,), daemon=True).start()
+        return self.audio_status()
+
+    def _render_audio(self, story: Dict[str, Any]) -> None:
+        story_id = str(story.get("id") or "")
+        lines: List[tuple] = []
+        for scene in story.get("scenes") or []:
+            for line in scene.get("lines") or []:
+                text = _text(line.get("text"), 500)
+                if text:
+                    lines.append((text, str(line.get("voice") or "")))
+        total = len(lines)
+        try:
+            if not lines:
+                raise RuntimeError("La historia no tiene líneas para leer.")
+            chunks: List[tuple] = []
+            for index, (text, voice) in enumerate(lines, start=1):
+                with self._lock:
+                    self._audio.update(
+                        {
+                            "line": index,
+                            "lines": total,
+                            "percent": int((index - 1) * 95 / total),
+                            "label": f"Sintetizando la línea {index} de {total}…",
+                        }
+                    )
+                path = self.tts.synthesize_file(
+                    text, {"engine": self._engine_for(voice), "voice": voice}
+                )
+                with wave.open(str(path), "rb") as handle:
+                    rate = handle.getframerate() or 24000
+                    frames = handle.readframes(handle.getnframes())
+                chunks.append((rate, array("h", frames)))
+
+            target = max(rate for rate, _ in chunks) or 24000
+            gap = array("h", bytes(2 * max(0, int(target * AUDIO_GAP))))
+            out = array("h")
+            for rate, samples in chunks:
+                out.extend(_resample(samples, rate, target))
+                out.extend(gap)
+            path = self.audio_path(story_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with wave.open(str(path), "wb") as handle:
+                handle.setnchannels(1)
+                handle.setsampwidth(2)
+                handle.setframerate(target)
+                handle.writeframes(out.tobytes())
+            seconds = round(len(out) / target, 1)
+            with self._lock:
+                self._audio.update(
+                    {
+                        "running": False,
+                        "percent": 100,
+                        "line": total,
+                        "label": f"Audio listo: {seconds} s en {total} líneas.",
+                        "url": f"/api/stories/audio/{path.name}",
+                        "seconds": seconds,
+                        "error": None,
+                        "updated": time.time(),
+                    }
+                )
+        except Exception as exc:
+            with self._lock:
+                self._audio.update(
+                    {
+                        "running": False,
+                        "story_id": story_id,
+                        "error": str(exc),
+                        "label": str(exc),
+                    }
+                )
+
     # ---------------------------------------------------------------- storage
     def _path(self, story_id: str) -> Path:
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,90}", str(story_id or "")):
@@ -655,6 +916,11 @@ class StoryService:
             except Exception:
                 continue
             stats = data.get("stats") or {}
+            story_id = data.get("id") or file.stem
+            try:
+                has_audio = self.audio_path(story_id).exists()
+            except ValueError:
+                has_audio = False
             items.append(
                 {
                     "id": data.get("id") or file.stem,
@@ -665,6 +931,7 @@ class StoryService:
                     "lines": stats.get("lines") or 0,
                     "words": stats.get("words") or 0,
                     "file": file.name,
+                    "has_audio": has_audio,
                 }
             )
         return items

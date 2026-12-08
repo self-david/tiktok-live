@@ -82,6 +82,7 @@ stories = StoryService(
     stories_dir=STORIES_DIR,
     ai=ai,
     categories_path=CONFIG_DIR / "story-categories.json",
+    tts=tts,
 )
 
 # Adapter registry (managed by bot.py / endpoints)
@@ -287,10 +288,36 @@ def create_app() -> FastAPI:
     async def stories_list() -> JSONResponse:
         return JSONResponse({"ok": True, "items": stories.list()})
 
+    @app.post("/api/stories/{story_id}/audio")
+    async def stories_audio(story_id: str) -> JSONResponse:
+        try:
+            return JSONResponse({"ok": True, "audio": stories.start_audio(story_id)})
+        except FileNotFoundError:
+            return JSONResponse(
+                {"ok": False, "error": "No encontramos esa historia."}, status_code=404
+            )
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.get("/api/stories/audio/{name}")
+    async def stories_audio_file(name: str, download: int = 0):
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,90}\.wav", name):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        path = stories.dir / "audio" / name
+        if not path.exists():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return FileResponse(
+            str(path),
+            media_type="audio/wav",
+            filename=f"{path.stem}.wav" if download else None,
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/api/stories/{story_id}")
     async def stories_get(story_id: str) -> JSONResponse:
         try:
-            return JSONResponse(stories.load(story_id))
+            story = stories.load(story_id)
+            return JSONResponse({**story, "audio": stories.audio_info(story_id)})
         except FileNotFoundError:
             return JSONResponse({"error": "no encontrada"}, status_code=404)
         except Exception as exc:
@@ -299,7 +326,11 @@ def create_app() -> FastAPI:
     @app.delete("/api/stories/{story_id}")
     async def stories_delete(story_id: str) -> JSONResponse:
         try:
-            return JSONResponse({"ok": stories.delete(story_id)})
+            ok = stories.delete(story_id)
+            audio = stories.audio_path(story_id)
+            if audio.exists():
+                audio.unlink()
+            return JSONResponse({"ok": ok})
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
