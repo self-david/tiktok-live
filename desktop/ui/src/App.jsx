@@ -6,6 +6,11 @@ import Settings from "./Settings";
 import "./App.css";
 
 const DEFAULT_PORT = 8799;
+// En el navegador (npm run dev) se puede apuntar a otro motor: ?enginePort=8811.
+const portFromUrl = () => {
+  const value = Number(new URLSearchParams(window.location.search).get("enginePort"));
+  return Number.isFinite(value) && value > 0 ? value : DEFAULT_PORT;
+};
 
 const DEFAULT_SETTINGS = {
   tiktok: { user: "", sign_api_key: "" },
@@ -120,7 +125,7 @@ export default function App() {
   const [feed, setFeed] = useState([]);
   const [filter, setFilter] = useState("all");
   const [counts, setCounts] = useState(EMPTY_COUNTS);
-  const [enginePort, setEnginePort] = useState(DEFAULT_PORT);
+  const [enginePort, setEnginePort] = useState(portFromUrl);
   const [engineHealth, setEngineHealth] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateState, setUpdateState] = useState("idle"); // idle | checking | available | downloading | error

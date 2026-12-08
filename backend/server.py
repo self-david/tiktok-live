@@ -347,6 +347,14 @@ def create_app() -> FastAPI:
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
+    @app.post("/api/stories/plan")
+    async def stories_plan(payload: Dict[str, Any]) -> JSONResponse:
+        """Rellena el panel de nueva historia desde una idea y una duración."""
+        try:
+            return JSONResponse(await asyncio.to_thread(stories.plan, payload))
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
     @app.post("/api/stories/create")
     async def stories_create(payload: Dict[str, Any]) -> JSONResponse:
         try:

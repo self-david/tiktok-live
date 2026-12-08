@@ -1,10 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 
-const DEFAULT_PARTICIPANT = { name: "Narrador", voice: "ef_dora", role: "narrador", personality: "" };
+// Las historias sólo se leen con Supertonic: Kokoro queda fuera del creador.
+const STORY_ENGINE = "supertonic";
+const DEFAULT_PARTICIPANT = { name: "Narrador", voice: "F1", role: "narrador", personality: "" };
 const FALLBACK_VOICES = {
-  kokoro: ["ef_dora", "em_alex", "em_santa"],
   supertonic: ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"],
 };
+// Mismo ritmo y mismo tope que usa el backend para pasar de minutos a escenas.
+const WORDS_PER_MINUTE = 145;
+const WORDS_PER_SCENE = 150;
+const MAX_SCENES = 40;
+const MAX_STORY_MINUTES = 40;
 
 function shortDate(value) {
   if (!value) return "";
@@ -18,28 +24,42 @@ function shortDate(value) {
   });
 }
 
+function scenesFor(minutes) {
+  const value = Math.min(MAX_STORY_MINUTES, Math.max(1, Number(minutes) || 3));
+  return Math.max(1, Math.min(MAX_SCENES, Math.round((value * WORDS_PER_MINUTE) / WORDS_PER_SCENE)));
+}
+
 export default function Creator({ enginePort, engine }) {
   const api = `http://127.0.0.1:${enginePort || 8799}`;
   const [status, setStatus] = useState(null);
   const [items, setItems] = useState([]);
   const [voices, setVoices] = useState(FALLBACK_VOICES);
   const [form, setForm] = useState({
+    idea: "",
+    minutes: 3,
     title: "",
     description: "",
     prompt: "",
     category: "terror",
-    scenes: 4,
+    scenes: 3,
+    orchestrator: "",
     model: "",
   });
-  const [participants, setParticipants] = useState([{ ...DEFAULT_PARTICIPANT }]);
+  const [participants, setParticipants] = useState([
+    { ...DEFAULT_PARTICIPANT, id: 0 },
+  ]);
   const [msg, setMsg] = useState("");
   const [previewing, setPreviewing] = useState("");
   const [previewMsg, setPreviewMsg] = useState("");
   const [story, setStory] = useState(null);
   const [audioMsg, setAudioMsg] = useState("");
-  const [catEditing, setCatEditing] = useState(false);
+  const [planning, setPlanning] = useState(false);
+  const [planMsg, setPlanMsg] = useState("");
+  const [planSteps, setPlanSteps] = useState([]);
+  const [catOpen, setCatOpen] = useState(false);
   const [catDraft, setCatDraft] = useState([]);
   const [catMsg, setCatMsg] = useState("");
+  const [agentsOpen, setAgentsOpen] = useState(true);
   const nextId = useRef(1);
   const clipRef = useRef(null);
 
@@ -55,17 +75,9 @@ export default function Creator({ enginePort, engine }) {
   );
 
   const voiceOptions = useMemo(() => {
-    const out = [];
-    for (const [engineName, list] of Object.entries(voices || {})) {
-      for (const voice of list || []) {
-        out.push({
-          value: voice,
-          engine: engineName,
-          label: `${engineName === "kokoro" ? "Kokoro" : "Supertonic"} · ${voice}`,
-        });
-      }
-    }
-    return out;
+    const list = (voices && voices[STORY_ENGINE]) || [];
+    const safe = list.length ? list : FALLBACK_VOICES[STORY_ENGINE];
+    return safe.map((voice) => ({ value: voice, label: `Supertonic · ${voice}` }));
   }, [voices]);
 
   const loadStatus = async () => {
@@ -93,12 +105,8 @@ export default function Creator({ enginePort, engine }) {
     fetch(`${api}/api/tts/status`, { cache: "no-store" })
       .then((response) => response.json())
       .then((data) => {
-        const engines = data?.engines || {};
-        const next = {};
-        for (const [key, meta] of Object.entries(engines)) {
-          if (Array.isArray(meta?.voices) && meta.voices.length) next[key] = meta.voices;
-        }
-        if (Object.keys(next).length) setVoices(next);
+        const list = data?.engines?.[STORY_ENGINE]?.voices;
+        if (Array.isArray(list) && list.length) setVoices({ [STORY_ENGINE]: list });
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -122,11 +130,16 @@ export default function Creator({ enginePort, engine }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [status?.percent, status?.running]);
 
-  // El motor propone el modelo más chico instalado para el creador.
+  // El motor propone el orquestador (Nemotron) y el redactor por defecto.
   useEffect(() => {
-    if (!status?.model) return;
-    setForm((prev) => (prev.model ? prev : { ...prev, model: status.model }));
-  }, [status?.model]);
+    if (!status) return;
+    setForm((prev) => ({
+      ...prev,
+      orchestrator:
+        prev.orchestrator || status.orchestrator || status.model || "",
+      model: prev.model || status.writer || status.model || "",
+    }));
+  }, [status?.orchestrator, status?.writer, status?.model]);
 
   const set = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
 
@@ -136,7 +149,7 @@ export default function Creator({ enginePort, engine }) {
       {
         id: nextId.current++,
         name: `Personaje ${prev.length}`,
-        voice: voiceOptions[0]?.value || "ef_dora",
+        voice: voiceOptions[0]?.value || "F1",
         role: "personaje",
         personality: "",
       },
@@ -149,12 +162,6 @@ export default function Creator({ enginePort, engine }) {
   const removeParticipant = (id) =>
     setParticipants((prev) => prev.filter((item) => item.id !== id));
 
-  // La voz pertenece a un motor (kokoro o supertonic): hay que decirle cuál.
-  const engineFor = (voice) =>
-    Object.entries(voices || {}).find(([, list]) => (list || []).includes(voice))?.[0] ||
-    voiceOptions[0]?.engine ||
-    "kokoro";
-
   const previewVoice = async (voice) => {
     if (previewing) return;
     setPreviewing(voice);
@@ -163,7 +170,7 @@ export default function Creator({ enginePort, engine }) {
       const response = await fetch(`${api}/api/tts/test`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ tts: { engine: engineFor(voice), voice } }),
+        body: JSON.stringify({ tts: { engine: STORY_ENGINE, voice } }),
       });
       const data = await response.json();
       if (!data.ok) {
@@ -186,10 +193,59 @@ export default function Creator({ enginePort, engine }) {
     }
   };
 
+  // Paso previo: el orquestador rellena todo el panel desde una idea y minutos.
+  const generateDraft = async () => {
+    setPlanMsg("");
+    setMsg("");
+    if (!form.idea.trim()) {
+      setPlanMsg("Escribí la idea de la historia.");
+      return;
+    }
+    setPlanning(true);
+    setPlanSteps([]);
+    try {
+      const response = await fetch(`${api}/api/stories/plan`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          idea: form.idea,
+          category: form.category,
+          minutes: Number(form.minutes) || 3,
+          orchestrator: form.orchestrator || status?.orchestrator || "",
+        }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setPlanMsg(data.error || "No se pudo generar el borrador.");
+        return;
+      }
+      setForm((prev) => ({
+        ...prev,
+        title: data.title || prev.title,
+        description: data.description || prev.description,
+        prompt: data.prompt || prev.prompt,
+        category: data.category || prev.category,
+        scenes: data.scenes || prev.scenes,
+      }));
+      setParticipants(
+        (data.participants || []).map((item) => ({ ...item, id: nextId.current++ }))
+      );
+      setPlanSteps(data.steps || []);
+      setPlanMsg(
+        `Borrador listo para ${data.minutes} min (~${data.target_words} palabras). ` +
+          "Revisá y ajustá lo que quieras antes de generar."
+      );
+    } catch {
+      setPlanMsg("El motor local no responde.");
+    } finally {
+      setPlanning(false);
+    }
+  };
+
   const generate = async () => {
     setMsg("");
-    if (!form.description.trim() && !form.prompt.trim()) {
-      setMsg("Escribí una descripción o un prompt inicial.");
+    if (!form.description.trim() && !form.prompt.trim() && !form.idea.trim()) {
+      setMsg("Escribí una idea, una descripción o un prompt inicial.");
       return;
     }
     if (!participants.length) {
@@ -197,9 +253,15 @@ export default function Creator({ enginePort, engine }) {
       return;
     }
     const body = {
-      ...form,
-      model: form.model || status?.model || "",
+      idea: form.idea,
+      title: form.title,
+      description: form.description,
+      prompt: form.prompt,
+      category: form.category,
+      minutes: Number(form.minutes) || 3,
       scenes: Number(form.scenes) || 4,
+      orchestrator: form.orchestrator || status?.orchestrator || "",
+      model: form.model || status?.writer || status?.model || "",
       participants: participants.map(({ name, voice, role, personality }) => ({
         name,
         voice,
@@ -278,7 +340,7 @@ export default function Creator({ enginePort, engine }) {
   const startCategories = () => {
     setCatDraft(categories.map((item) => ({ ...item })));
     setCatMsg("");
-    setCatEditing(true);
+    setCatOpen(true);
   };
 
   const editCategory = (index, key, value) =>
@@ -308,7 +370,7 @@ export default function Creator({ enginePort, engine }) {
         set("category", next[0]?.id || "");
       }
       setCatMsg("");
-      setCatEditing(false);
+      setCatOpen(false);
     } catch {
       setCatMsg("El motor local no responde.");
     }
@@ -322,8 +384,8 @@ export default function Creator({ enginePort, engine }) {
             <div>
               <h2>Nueva historia</h2>
               <p className="hint">
-                Un equipo de agentes escribe la historia y la guarda como archivo JSON
-                para reproducirla después.
+                El orquestador arma el borrador desde tu idea; después un modelo narrativo
+                escribe la historia y la guarda como archivo JSON.
               </p>
             </div>
             <span className={`pill pill--sm ${engine === "ok" ? "pill--ok" : "pill--bad"}`}>
@@ -332,35 +394,102 @@ export default function Creator({ enginePort, engine }) {
             </span>
           </div>
 
+          <div className="story-draft">
+            <label className="field">
+              <span className="field__label">Tu idea</span>
+              <textarea
+                className="input ai-textarea"
+                value={form.idea}
+                placeholder="Una chica empieza a escuchar sonidos detrás de su espejo."
+                onChange={(event) => set("idea", event.target.value)}
+              />
+              <span className="hint">
+                El orquestador completa título, descripción, prompt inicial, escenas y
+                participantes. La categoría queda como la elegiste.
+              </span>
+            </label>
+
+            <div className="story-draft__row">
+              <label className="field">
+                <span className="field__label">Categoría</span>
+                <div className="field__row">
+                  <select
+                    className="input"
+                    value={form.category}
+                    onChange={(event) => set("category", event.target.value)}
+                  >
+                    {(categories.length
+                      ? categories
+                      : [
+                          { id: "terror", label: "Terror" },
+                          { id: "reddit", label: "Historias de Reddit" },
+                        ]
+                    ).map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--sm"
+                    onClick={startCategories}
+                    title="Editar las categorías y sus consignas"
+                  >
+                    Categorías
+                  </button>
+                </div>
+              </label>
+
+              <label className="field">
+                <span className="field__label">Duración (minutos)</span>
+                <input
+                  className="input"
+                  type="number"
+                  min="1"
+                  max={MAX_STORY_MINUTES}
+                  step="1"
+                  value={form.minutes}
+                  onChange={(event) => set("minutes", event.target.value)}
+                />
+                <span className="hint">
+                  ≈ {scenesFor(form.minutes)} escenas para {Number(form.minutes) || 1} min de
+                  narración.
+                </span>
+              </label>
+            </div>
+
+            <div className="actions actions--end">
+              {planMsg && <span className="hint">{planMsg}</span>}
+              <button
+                className="btn btn--primary btn--sm"
+                onClick={generateDraft}
+                disabled={planning || running}
+              >
+                {planning ? "Planificando…" : "Generar borrador"}
+              </button>
+            </div>
+
+            {planSteps.length > 0 && (
+              <div className="story-log">
+                {planSteps.map((entry, index) => (
+                  <div className="story-log__item" key={`plan-${index}`}>
+                    <span className="tag">{entry.agent}</span>
+                    <span>{entry.text}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           <label className="field">
-            <span className="field__label">Título (opcional)</span>
+            <span className="field__label">Título</span>
             <input
               className="input"
               value={form.title}
               placeholder="La casa de al lado"
               onChange={(event) => set("title", event.target.value)}
             />
-          </label>
-
-          <label className="field">
-            <span className="field__label">Categoría</span>
-            <select
-              className="input"
-              value={form.category}
-              onChange={(event) => set("category", event.target.value)}
-            >
-              {(categories.length
-                ? categories
-                : [{ id: "terror", label: "Terror" }, { id: "reddit", label: "Historias de Reddit" }]
-              ).map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
-            {categories.find((item) => item.id === form.category)?.brief && (
-              <span className="hint">{categories.find((item) => item.id === form.category).brief}</span>
-            )}
           </label>
 
           <label className="field">
@@ -389,39 +518,62 @@ export default function Creator({ enginePort, engine }) {
               className="input"
               type="number"
               min="1"
-              max="8"
+              max={MAX_SCENES}
               value={form.scenes}
               onChange={(event) => set("scenes", event.target.value)}
             />
-            <span className="hint">Cada escena pasa por guion, revisión de narrativa y de personajes.</span>
-          </label>
-
-          <label className="field">
-            <span className="field__label">Modelo</span>
-            <select
-              className="input"
-              value={form.model}
-              onChange={(event) => set("model", event.target.value)}
-            >
-              {(status?.models || []).map((name) => (
-                <option key={name} value={name}>
-                  {name}
-                </option>
-              ))}
-              {form.model && !(status?.models || []).includes(form.model) && (
-                <option value={form.model}>{form.model}</option>
-              )}
-            </select>
             <span className="hint">
-              Por defecto se usa el modelo más chico instalado: cada historia hace muchas
-              llamadas al modelo.
+              Cada escena pasa por guion, revisión de narrativa y de personajes. Con
+              {` ${scenesFor(form.minutes)} `}escenas se cubren los minutos pedidos.
             </span>
           </label>
+
+          <div className="story-draft__row">
+            <label className="field">
+              <span className="field__label">Modelo orquestador</span>
+              <select
+                className="input"
+                value={form.orchestrator}
+                onChange={(event) => set("orchestrator", event.target.value)}
+              >
+                {(status?.models || []).map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+                {form.orchestrator && !(status?.models || []).includes(form.orchestrator) && (
+                  <option value={form.orchestrator}>{form.orchestrator}</option>
+                )}
+              </select>
+              <span className="hint">Planifica, revisa y coordina (Nemotron).</span>
+            </label>
+
+            <label className="field">
+              <span className="field__label">Modelo redactor</span>
+              <select
+                className="input"
+                value={form.model}
+                onChange={(event) => set("model", event.target.value)}
+              >
+                {(status?.models || []).map((name) => (
+                  <option key={name} value={name}>
+                    {name}
+                  </option>
+                ))}
+                {form.model && !(status?.models || []).includes(form.model) && (
+                  <option value={form.model}>{form.model}</option>
+                )}
+              </select>
+              <span className="hint">Escribe las escenas y las correcciones.</span>
+            </label>
+          </div>
 
           <div className="card__head">
             <div>
               <h2>Participantes</h2>
-              <p className="hint">Las voces que leen la historia. El primero es el narrador.</p>
+              <p className="hint">
+                Las voces que leen la historia. El primero es el narrador.
+              </p>
             </div>
             <button className="btn btn--ghost btn--sm" onClick={addParticipant}>
               + Participante
@@ -494,12 +646,22 @@ export default function Creator({ enginePort, engine }) {
                 Arquitecto, guionista, crítico de narrativa, validador de personajes y editor.
               </p>
             </div>
-            <span className={`pill pill--sm ${running ? "pill--pending" : "pill--idle"}`}>
-              {running ? `${status?.percent || 0}%` : status?.step === "error" ? "Error" : "En espera"}
-            </span>
+            <div className="actions">
+              <span className={`pill pill--sm ${running ? "pill--pending" : "pill--idle"}`}>
+                {running ? `${status?.percent || 0}%` : status?.step === "error" ? "Error" : "En espera"}
+              </span>
+              <button
+                className="icon-btn"
+                onClick={() => setAgentsOpen((open) => !open)}
+                title={agentsOpen ? "Ocultar el equipo" : "Mostrar el equipo"}
+                aria-expanded={agentsOpen}
+              >
+                {agentsOpen ? "▾" : "▸"}
+              </button>
+            </div>
           </div>
 
-          {running && (
+          {agentsOpen && running && (
             <div className="story-progress">
               <div className="story-progress__bar">
                 <i style={{ width: `${status?.percent || 0}%` }} />
@@ -526,60 +688,118 @@ export default function Creator({ enginePort, engine }) {
             </div>
           )}
 
-          <div className="story-log">
-            {log.length === 0 && <p className="hint">Todavía no generaste ninguna historia.</p>}
-            {log.map((entry, index) => (
-              <div className="story-log__item" key={`${entry.at}-${index}`}>
-                <span className="tag">{entry.agent}</span>
-                <span>{entry.text}</span>
+          {agentsOpen && (
+            <>
+              <div className="story-log">
+                {log.length === 0 && (
+                  <p className="hint">Todavía no generaste ninguna historia.</p>
+                )}
+                {log.map((entry, index) => (
+                  <div className="story-log__item" key={`${entry.at}-${index}`}>
+                    <span className="tag">{entry.agent}</span>
+                    <span>{entry.text}</span>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
 
-          {status?.dir && <p className="hint hint--mono">{status.dir}</p>}
+              {status?.dir && <p className="hint hint--mono">{status.dir}</p>}
+            </>
+          )}
         </section>
 
         <section className="card">
           <div className="card__head">
             <div>
-              <h2>Categorías</h2>
+              <h2>Historias guardadas</h2>
               <p className="hint">
-                El nombre, la consigna y el system prompt que reciben los agentes en cada
-                categoría.
+                {items.length} archivo(s) JSON en disco. Abrí una card para ver cómo se generó.
               </p>
             </div>
-            {catEditing ? (
+            <button className="btn btn--ghost btn--sm" onClick={loadItems}>
+              Actualizar
+            </button>
+          </div>
+
+          {items.length === 0 && <p className="hint">Todavía no hay historias.</p>}
+          {items.map((item) => (
+            <div
+              className="story-row story-row--click"
+              key={item.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => openStory(item.id)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  openStory(item.id);
+                }
+              }}
+            >
+              <div>
+                <strong>{item.title}</strong>
+                <span className="hint">
+                  {item.category_label} · {item.scenes} escenas · {item.words} palabras ·{" "}
+                  {shortDate(item.created_at)}
+                  {item.minutes ? ` · ${item.minutes} min` : ""}
+                  {item.has_audio ? " · audio listo" : ""}
+                </span>
+              </div>
               <div className="actions">
-                <button className="btn btn--ghost btn--sm" onClick={() => setCatEditing(false)}>
+                <button
+                  className="btn btn--ghost btn--sm"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openStory(item.id);
+                  }}
+                >
+                  Ver
+                </button>
+                <button
+                  className="btn btn--danger btn--sm"
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    removeStory(item.id);
+                  }}
+                >
+                  Borrar
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      </div>
+
+      {catOpen && (
+        <div
+          className="modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Categorías"
+          onClick={() => setCatOpen(false)}
+        >
+          <div
+            className="modal__panel modal__panel--narrow"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="modal__head">
+              <div>
+                <h2>Categorías</h2>
+                <p className="hint">
+                  El nombre, la consigna y el system prompt que reciben los agentes en cada
+                  categoría.
+                </p>
+              </div>
+              <div className="actions">
+                <button className="btn btn--ghost btn--sm" onClick={() => setCatOpen(false)}>
                   Cancelar
                 </button>
                 <button className="btn btn--primary btn--sm" onClick={saveCategories}>
                   Guardar
                 </button>
               </div>
-            ) : (
-              <button className="btn btn--ghost btn--sm" onClick={startCategories}>
-                Editar
-              </button>
-            )}
-          </div>
-
-          {!catEditing && (
-            <div className="story-log">
-              {categories.map((item) => (
-                <div className="story-log__item" key={item.id}>
-                  <span className="tag">{item.id}</span>
-                  <span>
-                    <strong>{item.label}</strong>
-                    {item.brief ? ` · ${item.brief}` : ""}
-                  </span>
-                </div>
-              ))}
             </div>
-          )}
 
-          {catEditing && (
-            <>
+            <div className="modal__body">
               {catDraft.map((item, index) => (
                 <div className="story-category" key={index}>
                   <div className="story-category__head">
@@ -629,55 +849,27 @@ export default function Creator({ enginePort, engine }) {
                   + Categoría
                 </button>
               </div>
-            </>
-          )}
-        </section>
-
-        <section className="card">
-          <div className="card__head">
-            <div>
-              <h2>Historias guardadas</h2>
-              <p className="hint">{items.length} archivo(s) JSON en disco.</p>
             </div>
-            <button className="btn btn--ghost btn--sm" onClick={loadItems}>
-              Actualizar
-            </button>
           </div>
-
-          {items.length === 0 && <p className="hint">Todavía no hay historias.</p>}
-          {items.map((item) => (
-            <div className="story-row" key={item.id}>
-              <div>
-                <strong>{item.title}</strong>
-                <span className="hint">
-                  {item.category_label} · {item.scenes} escenas · {item.words} palabras ·{" "}
-                  {shortDate(item.created_at)}
-                  {item.has_audio ? " · audio listo" : ""}
-                </span>
-              </div>
-              <div className="actions">
-                <button className="btn btn--ghost btn--sm" onClick={() => openStory(item.id)}>
-                  Ver
-                </button>
-                <button className="btn btn--danger btn--sm" onClick={() => removeStory(item.id)}>
-                  Borrar
-                </button>
-              </div>
-            </div>
-          ))}
-        </section>
-      </div>
+        </div>
+      )}
 
       {story && (
-        <div className="col col--wide">
-          <section className="card">
-            <div className="card__head">
+        <div
+          className="modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label={story.title}
+          onClick={() => setStory(null)}
+        >
+          <div className="modal__panel" onClick={(event) => event.stopPropagation()}>
+            <div className="modal__head">
               <div>
                 <h2>{story.title}</h2>
                 <p className="hint">
                   {story.category_label} · {story.stats?.scenes} escenas ·{" "}
-                  {story.stats?.lines} líneas · {story.stats?.words} palabras · modelo{" "}
-                  {story.model}
+                  {story.stats?.lines} líneas · {story.stats?.words} palabras ·{" "}
+                  {shortDate(story.created_at)}
                 </p>
               </div>
               <button className="btn btn--ghost btn--sm" onClick={() => setStory(null)}>
@@ -685,75 +877,137 @@ export default function Creator({ enginePort, engine }) {
               </button>
             </div>
 
-            <p className="hint">{story.premise}</p>
-
-            <div className="story-audio">
-              <div className="story-audio__head">
-                <div>
-                  <strong>Audio de la historia</strong>
-                  <span className="hint">
-                    {audioRunning
-                      ? audio?.label
-                      : storyAudio?.seconds
-                      ? `${storyAudio.seconds} s · ${(storyAudio.bytes / 1048576).toFixed(1)} MB`
-                      : "Todavía no se generó el audio de esta historia."}
+            <div className="modal__body">
+              <h3 className="modal__title">Cómo se generó</h3>
+              <div className="story-info">
+                <div className="story-info__row">
+                  <span>Idea original</span>
+                  <span>{story.generation?.idea || story.prompt || "—"}</span>
+                </div>
+                <div className="story-info__row">
+                  <span>Descripción</span>
+                  <span>{story.description || "—"}</span>
+                </div>
+                <div className="story-info__row">
+                  <span>Prompt inicial</span>
+                  <span>{story.prompt || "—"}</span>
+                </div>
+                <div className="story-info__row">
+                  <span>Duración</span>
+                  <span>
+                    {story.generation?.minutes
+                      ? `${story.generation.minutes} min · ~${story.generation.target_words} palabras`
+                      : "—"}
+                    {story.stats?.narration_minutes
+                      ? ` · narración ≈ ${story.stats.narration_minutes} min`
+                      : ""}
                   </span>
                 </div>
-                <div className="actions">
-                  <button
-                    className="btn btn--primary btn--sm"
-                    onClick={startAudio}
-                    disabled={audioRunning}
-                  >
-                    {audioRunning
-                      ? `Generando… ${audio?.percent || 0}%`
-                      : storyAudio?.url
-                      ? "Regenerar audio"
-                      : "Generar audio"}
-                  </button>
-                  {storyAudio?.url && !audioRunning && (
-                    <a
-                      className="btn btn--ghost btn--sm"
-                      href={`${api}/api/stories/audio/${encodeURIComponent(story.id)}.wav?download=1`}
-                      download={`${story.id}.wav`}
-                    >
-                      Exportar WAV
-                    </a>
-                  )}
+                <div className="story-info__row">
+                  <span>Modelos</span>
+                  <span>
+                    orquestador {story.generation?.orchestrator || story.orchestrator || "—"} ·
+                    redactor {story.generation?.writer || story.model || "—"}
+                  </span>
+                </div>
+                <div className="story-info__row">
+                  <span>Generación</span>
+                  <span>
+                    {story.generation?.seconds ? `${story.generation.seconds} s` : "—"}
+                    {story.generation?.retries
+                      ? ` · ${story.generation.retries} reintento(s)`
+                      : ""}
+                  </span>
                 </div>
               </div>
 
-              {audioRunning && (
-                <div className="story-progress__bar">
-                  <i style={{ width: `${audio?.percent || 0}%` }} />
-                </div>
-              )}
-
-              {storyAudio?.url && !audioRunning && (
-                <audio
-                  key={`${storyAudio.url}-${storyAudio.updated || ""}`}
-                  controls
-                  src={`${api}${storyAudio.url}?v=${storyAudio.updated || ""}`}
-                />
-              )}
-
-              {(audioMsg || audioError) && <p className="hint">{audioMsg || audioError}</p>}
-            </div>
-
-            {story.scenes?.map((scene) => (
-              <div className="story-scene" key={scene.number}>
-                <h3>
-                  {scene.number}. {scene.title}
-                </h3>
-                {(scene.lines || []).map((line, index) => (
-                  <p className="story-line" key={`${scene.number}-${index}`}>
-                    <span className="story-speaker">{line.participant}</span> {line.text}
-                  </p>
+              <h3 className="modal__title">Pasos de los agentes</h3>
+              <div className="story-steps">
+                {(story.generation?.steps || []).length === 0 && (
+                  <p className="hint">Esta historia se guardó sin pasos registrados.</p>
+                )}
+                {(story.generation?.steps || []).map((entry, index) => (
+                  <div className="story-steps__item" key={`step-${index}`}>
+                    <span className="story-steps__meta">
+                      <span className="tag">{entry.agent}</span>
+                      {entry.model ? <span className="hint">{entry.model}</span> : null}
+                    </span>
+                    <span>{entry.text}</span>
+                  </div>
                 ))}
-                {scene.review?.edited && <p className="hint">Escena corregida por el editor.</p>}
               </div>
-            ))}
-          </section>
+
+              <h3 className="modal__title">Audio</h3>
+              <div className="story-audio">
+                <div className="story-audio__head">
+                  <div>
+                    <strong>Audio de la historia</strong>
+                    <span className="hint">
+                      {audioRunning
+                        ? audio?.label
+                        : storyAudio?.seconds
+                        ? `${storyAudio.seconds} s · ${(storyAudio.bytes / 1048576).toFixed(1)} MB`
+                        : "Todavía no se generó el audio de esta historia."}
+                    </span>
+                  </div>
+                  <div className="actions">
+                    <button
+                      className="btn btn--primary btn--sm"
+                      onClick={startAudio}
+                      disabled={audioRunning}
+                    >
+                      {audioRunning
+                        ? `Generando… ${audio?.percent || 0}%`
+                        : storyAudio?.url
+                        ? "Regenerar audio"
+                        : "Generar audio"}
+                    </button>
+                    {storyAudio?.url && !audioRunning && (
+                      <a
+                        className="btn btn--ghost btn--sm"
+                        href={`${api}/api/stories/audio/${encodeURIComponent(story.id)}.wav?download=1`}
+                        download={`${story.id}.wav`}
+                      >
+                        Exportar WAV
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                {audioRunning && (
+                  <div className="story-progress__bar">
+                    <i style={{ width: `${audio?.percent || 0}%` }} />
+                  </div>
+                )}
+
+                {storyAudio?.url && !audioRunning && (
+                  <audio
+                    key={`${storyAudio.url}-${storyAudio.updated || ""}`}
+                    controls
+                    src={`${api}${storyAudio.url}?v=${storyAudio.updated || ""}`}
+                  />
+                )}
+
+                {(audioMsg || audioError) && <p className="hint">{audioMsg || audioError}</p>}
+              </div>
+
+              <h3 className="modal__title">Historia</h3>
+              {story.premise && <p className="hint">{story.premise}</p>}
+              {story.scenes?.map((scene) => (
+                <div className="story-scene" key={scene.number}>
+                  <h3>
+                    {scene.number}. {scene.title}
+                  </h3>
+                  {(scene.lines || []).map((line, index) => (
+                    <p className="story-line" key={`${scene.number}-${index}`}>
+                      <span className="story-speaker">{line.participant}</span> {line.text}
+                    </p>
+                  ))}
+                  {scene.review?.edited && <p className="hint">Escena corregida por el editor.</p>}
+                </div>
+              ))}
+            </div>
+          </div>
         </div>
       )}
     </main>

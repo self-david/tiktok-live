@@ -86,7 +86,10 @@ DEFAULT_CATEGORIES: List[Dict[str, str]] = [
 ]
 
 DEFAULT_SCENES = 4
-MAX_SCENES = 8
+# Una escena ronda el minuto de narración, así que el tope de escenas tiene que
+# cubrir la duración pedida: 40 escenas ≈ 40 minutos (145 palabras por minuto).
+MAX_SCENES = 40
+MAX_STORY_MINUTES = 40
 MAX_PARTICIPANTS = 8
 # Pausa entre líneas al unir el audio de una historia, en segundos.
 AUDIO_GAP = 0.35
@@ -103,6 +106,26 @@ FAST_MODELS = (
     "qwen2.5:1.5b",
     "gemma3:1b",
 )
+# El orquestador planifica la historia (Nemotron si está instalado); un modelo
+# enfocado a narrar escribe las escenas.
+PLANNER_HINTS = ("nemotron",)
+WRITER_MODELS = (
+    "mistral-nemo",
+    "qwen2.5:7b",
+    "qwen2.5:14b",
+    "llama3.1:8b",
+    "llama3:8b",
+    "llama3",
+    "gemma3:4b",
+    "gemma3:12b",
+    "qwen2.5:3b",
+    "llama3.2:3b",
+)
+# Ritmo de lectura de la narración: convierte «N minutos» en escenas y palabras.
+WORDS_PER_MINUTE = 145
+WORDS_PER_SCENE = 150
+# El log alimenta el progreso en vivo y los pasos guardados de la historia.
+MAX_LOG = 200
 
 
 def _slug(text: str, limit: int = 36) -> str:
@@ -112,6 +135,39 @@ def _slug(text: str, limit: int = 36) -> str:
 
 def _text(value: Any, limit: int = 600) -> str:
     return " ".join(str(value or "").split())[:limit]
+
+
+def _minutes(raw: Any) -> float:
+    """Duración objetivo de la historia, en minutos."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        value = 3.0
+    return max(0.5, min(float(MAX_STORY_MINUTES), round(value, 1)))
+
+
+def _scenes_for(minutes: float) -> int:
+    return max(1, min(MAX_SCENES, int(round(minutes * WORDS_PER_MINUTE / WORDS_PER_SCENE))))
+
+
+def _words_for(minutes: float) -> int:
+    return int(round(minutes * WORDS_PER_MINUTE))
+
+
+def _unusable_model(name: str) -> bool:
+    """Embeddings y modelos diminutos no sirven para escribir una historia."""
+    text = str(name or "").lower()
+    base = text.split(":", 1)[0]
+    if "embed" in base or base.endswith("bge"):
+        return True
+    return bool(re.search(r"[:._-](1|1\.5|1\.7|2)b\b", text))
+
+
+def _model_billions(name: str) -> float:
+    """Tamaño aproximado leído del tag (llama3:70b -> 70)."""
+    tag = str(name or "").lower().split(":", 1)[-1]
+    match = re.search(r"(\d+(?:\.\d+)?)b\b", tag)
+    return float(match.group(1)) if match else 0.0
 
 
 def _participants(raw: Any) -> List[Dict[str, str]]:
@@ -217,6 +273,8 @@ class StoryService:
             "retries": 0,
             "story_id": None,
             "error": None,
+            "orchestrator": "",
+            "writer": "",
             "log": [],
         }
 
@@ -246,7 +304,9 @@ class StoryService:
         state["dir"] = str(self.dir)
         state["count"] = len(self.list())
         state["models"] = installed
-        state["model"] = self.default_model(installed)
+        state["model"] = self.default_writer(installed)
+        state["writer"] = self.default_writer(installed)
+        state["orchestrator"] = self.default_orchestrator(installed)
         return state
 
     # ------------------------------------------------------------- categories
@@ -318,9 +378,50 @@ class StoryService:
             return models[0]
         return str(self.ai.settings.get("model") or "")
 
-    def _log(self, agent: str, text: str, percent: Optional[int] = None) -> None:
+    def default_orchestrator(self, installed: Optional[List[str]] = None) -> str:
+        """Nemotron (o cualquier variante) planifica; si no está, cae al writer."""
+        models = self.installed_models() if installed is None else installed
+        for name in models:
+            base = name.split(":", 1)[0].lower()
+            if any(hint in base for hint in PLANNER_HINTS):
+                return name
+        return self.default_model(models)
+
+    def default_writer(self, installed: Optional[List[str]] = None) -> str:
+        """Un modelo narrativo para el guion, más capaz que el de planificar.
+
+        Nunca elige uno diminuto ni uno de más de 40B por parecerse de nombre:
+        «llama3:8b» no debe caer en «llama3:70b».
+        """
+        models = self.installed_models() if installed is None else installed
+        for wanted in WRITER_MODELS:
+            for name in models:
+                if name.lower() == wanted.lower():
+                    return name
+        for wanted in WRITER_MODELS:
+            base = wanted.split(":", 1)[0].lower()
+            for name in models:
+                if name.split(":", 1)[0].lower() != base:
+                    continue
+                size = _model_billions(name)
+                if _unusable_model(name) or (size and size > 40):
+                    continue
+                return name
+        capable = [name for name in models if not _unusable_model(name)]
+        if capable:
+            return sorted(capable, key=str.lower)[0]
+        return self.default_model(models)
+
+    def _log(
+        self,
+        agent: str,
+        text: str,
+        percent: Optional[int] = None,
+        model: str = "",
+    ) -> None:
         with self._lock:
-            log = (self._state["log"] + [{"at": time.time(), "agent": agent, "text": text}])[-40:]
+            entry = {"at": time.time(), "agent": agent, "text": text, "model": model}
+            log = (self._state["log"] + [entry])[-MAX_LOG:]
             self._state["log"] = log
             self._state["step"] = agent
             self._state["label"] = text
@@ -329,9 +430,10 @@ class StoryService:
 
     # --------------------------------------------------------------- requests
     def _request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        idea = _text(payload.get("idea"), 1200)
         description = _text(payload.get("description"), 1200)
         prompt = _text(payload.get("prompt"), 1200)
-        if not description and not prompt:
+        if not description and not prompt and not idea:
             raise ValueError("Escribí una descripción o un prompt inicial.")
         category = str(payload.get("category") or "").strip().lower()
         if category not in self._categories:
@@ -345,13 +447,19 @@ class StoryService:
             scenes = int(payload.get("scenes") or DEFAULT_SCENES)
         except (TypeError, ValueError):
             scenes = DEFAULT_SCENES
+        minutes = _minutes(payload.get("minutes"))
         return {
+            "idea": idea or description or prompt,
             "title": _text(payload.get("title"), 120),
             "description": description,
             "prompt": prompt,
             "category": category,
+            "minutes": minutes,
+            "target_words": _words_for(minutes),
             "participants": participants,
             "scenes": max(1, min(MAX_SCENES, scenes)),
+            # Orquestador y redactor viajan por separado: cada uno con su modelo.
+            "orchestrator": _text(payload.get("orchestrator"), 120),
             "model": _text(payload.get("model"), 120),
         }
 
@@ -364,7 +472,7 @@ class StoryService:
         threading.Thread(target=self._run, args=(request,), daemon=True).start()
         return self.status()
 
-    def _ask(self, agent: str, what: str, call):
+    def _ask(self, agent: str, what: str, call, model: str = ""):
         """Run one agent, retrying instead of ending the whole story."""
         for attempt in range(1, AGENT_ATTEMPTS + 1):
             try:
@@ -377,8 +485,200 @@ class StoryService:
                 self._log(
                     agent,
                     f"{what} Reintento {attempt + 1}/{AGENT_ATTEMPTS}: {_text(exc, 160)}",
+                    model=model,
                 )
                 time.sleep(1.0)
+
+    # ------------------------------------------------------------------- plan
+    def _cast_for(self, characters: List[Dict[str, str]]) -> List[Dict[str, str]]:
+        """Narrador + personajes del plan, sólo con voces de Supertonic."""
+        voices = [voice for voice in TTS_VOICES.get("supertonic") or [] if voice]
+        if not voices:
+            voices = ["F1"]
+        cast = [
+            {
+                "name": "Narrador",
+                "voice": voices[0],
+                "role": "narrador",
+                "personality": "Cuenta la historia: marca el ritmo y la tensión.",
+            }
+        ]
+        for position, item in enumerate(characters, start=1):
+            if len(cast) >= MAX_PARTICIPANTS:
+                break
+            cast.append(
+                {
+                    "name": item["nombre"],
+                    "voice": voices[position % len(voices)],
+                    "role": "personaje",
+                    "personality": item["personalidad"],
+                }
+            )
+        return cast
+
+    def _plan_draft(
+        self,
+        idea: str,
+        category: str,
+        minutes: float,
+        base: str,
+        model: str,
+    ) -> Dict[str, Any]:
+        """El orquestador convierte una idea suelta en el plan de la historia."""
+        meta = self.category(category)
+        scenes_wanted = _scenes_for(minutes)
+        words = _words_for(minutes)
+        system = (
+            "Sos el orquestador de un canal de historias narradas en español "
+            "rioplatense. Convertís una idea y una duración en un plan de producción "
+            "listo para escribir. Devolvés únicamente el JSON pedido, sin "
+            "explicaciones ni markdown.\n"
+            f"Categoría: {meta['label']}. {meta['brief']} {meta['prompt']}"
+        )
+        user = (
+            f"Idea del autor: {idea}\n"
+            f"Categoría elegida: {meta['label']} (no la cambies).\n"
+            f"Duración objetivo: {minutes:g} minutos de narración, alrededor de "
+            f"{words} palabras repartidas en {scenes_wanted} escenas de "
+            f"~{round(words / scenes_wanted)} palabras cada una.\n\n"
+            "Armá el plan completo. El título tiene que ser corto y con gancho; la "
+            "descripción resume la historia en dos o tres frases; el prompt inicial "
+            "explica cómo contarla (voz, tono, punto de vista y giro final).\n"
+            f"Devolvé exactamente {scenes_wanted} escenas, numeradas desde 1 y con un "
+            "objetivo concreto cada una.\n"
+            "Máximo 4 personajes con nombres propios distintos.\n"
+            "Devolvé JSON con esta forma exacta:\n"
+            '{"titulo": "string", "descripcion": "string", "prompt_inicial": "string", '
+            '"premisa": "string", '
+            '"personajes": [{"nombre": "string", "rol": "protagonista|antagonista|secundario", "personalidad": "string"}], '
+            '"escenas": [{"numero": 1, "titulo": "string", "objetivo": "string"}]}'
+        )
+        # Un plan largo trae muchas escenas: el presupuesto de tokens crece con ellas.
+        data = chat_json(
+            base,
+            model,
+            system,
+            user,
+            max_tokens=min(4000, 500 + scenes_wanted * 45),
+            temperature=0.85,
+        )
+        characters: List[Dict[str, str]] = []
+        for item in data.get("personajes") or []:
+            if not isinstance(item, dict):
+                continue
+            name = _text(item.get("nombre") or item.get("name"), 60)
+            if not name:
+                continue
+            characters.append(
+                {
+                    "nombre": name,
+                    "rol": _text(item.get("rol") or item.get("role"), 40) or "secundario",
+                    "personalidad": _text(item.get("personalidad") or item.get("personality"), 220),
+                }
+            )
+        scenes_out: List[Dict[str, Any]] = []
+        raw_scenes = [item for item in (data.get("escenas") or []) if isinstance(item, dict)]
+        for index, item in enumerate(raw_scenes[:MAX_SCENES], start=1):
+            scenes_out.append(
+                {
+                    "numero": index,
+                    "titulo": _text(item.get("titulo") or item.get("title"), 160)
+                    or f"Escena {index}",
+                    "objetivo": _text(item.get("objetivo") or item.get("goal"), 400),
+                }
+            )
+        if not scenes_out:
+            raise RuntimeError("El orquestador no devolvió escenas para la historia.")
+        return {
+            "title": _text(data.get("titulo") or data.get("title"), 120) or _text(idea, 80),
+            "description": _text(data.get("descripcion") or data.get("description"), 900),
+            "prompt": _text(data.get("prompt_inicial") or data.get("prompt"), 900),
+            "premise": _text(data.get("premisa") or data.get("premise"), 800),
+            "characters": characters[:4],
+            "scenes": scenes_out,
+        }
+
+    def plan(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        """Rellena el panel de nueva historia a partir de una idea y minutos.
+
+        Devuelve el borrador completo (título, descripción, prompt inicial,
+        escenas y participantes) sin escribir todavía la historia: el autor lo
+        revisa, lo edita y recién ahí genera.
+        """
+        idea = _text(payload.get("idea") or payload.get("prompt"), 1200)
+        if not idea:
+            raise ValueError("Escribí la idea de la historia.")
+        category = str(payload.get("category") or "").strip().lower()
+        if category not in self._categories:
+            raise ValueError("Categoría desconocida.")
+        minutes = _minutes(payload.get("minutes"))
+        installed = self.installed_models()
+        model = _text(payload.get("orchestrator"), 120) or self.default_orchestrator(installed)
+        if not model:
+            raise RuntimeError("Elegí un modelo orquestador para planificar la historia.")
+        base = self.base_url()
+        started = time.time()
+        steps: List[Dict[str, Any]] = [
+            {
+                "agent": "orquestador",
+                "model": model,
+                "text": f"Planificando para {minutes:g} minutos: {_text(idea, 90)}",
+                "ms": 0,
+            }
+        ]
+        draft = None
+        for attempt in range(1, 3):
+            try:
+                draft = self._plan_draft(idea, category, minutes, base, model)
+            except Exception as exc:
+                if attempt >= 2:
+                    raise RuntimeError(
+                        f"El orquestador no pudo planificar: {_text(exc, 240)}"
+                    ) from exc
+                steps.append(
+                    {
+                        "agent": "orquestador",
+                        "model": model,
+                        "text": f"Reintento: {_text(exc, 160)}",
+                        "ms": int((time.time() - started) * 1000),
+                    }
+                )
+                time.sleep(1.0)
+                continue
+            break
+        if draft is None:
+            raise RuntimeError("El orquestador no devolvió un plan para la historia.")
+        cast = self._cast_for(draft["characters"])
+        steps.append(
+            {
+                "agent": "orquestador",
+                "model": model,
+                "text": (
+                    f"«{draft['title']}»: {len(draft['scenes'])} escenas y "
+                    f"{len(cast)} voces."
+                ),
+                "ms": int((time.time() - started) * 1000),
+            }
+        )
+        return {
+            "ok": True,
+            "idea": idea,
+            "title": draft["title"],
+            "description": draft["description"] or draft["premise"],
+            "prompt": draft["prompt"],
+            "premise": draft["premise"],
+            "category": category,
+            "category_label": self.category(category)["label"],
+            "minutes": minutes,
+            "target_words": _words_for(minutes),
+            "scenes": len(draft["scenes"]),
+            "scene_plan": draft["scenes"],
+            "characters": draft["characters"],
+            "participants": cast,
+            "model": model,
+            "seconds": round(time.time() - started, 1),
+            "steps": steps,
+        }
 
     # --------------------------------------------------------------- pipeline
     def _outline(
@@ -415,7 +715,14 @@ class StoryService:
             '"personajes": [{"nombre": "string", "rol": "protagonista|antagonista|secundario", "descripcion": "string"}], '
             '"escenas": [{"numero": 1, "titulo": "string", "objetivo": "string"}]}'
         )
-        data = chat_json(base, model, system, user, max_tokens=1000, temperature=0.85)
+        data = chat_json(
+            base,
+            model,
+            system,
+            user,
+            max_tokens=min(4000, 500 + request["scenes"] * 45),
+            temperature=0.85,
+        )
         scenes = [item for item in (data.get("escenas") or []) if isinstance(item, dict)]
         if not scenes:
             raise RuntimeError("El arquitecto no devolvió escenas.")
@@ -443,6 +750,11 @@ class StoryService:
             "Escribís prosa para ser leída en voz alta y devolvés sólo el JSON pedido.\n"
             f"Categoría: {category['label']}. {category['brief']} {category['prompt']}"
         )
+        # Cuántas palabras tiene que tener esta escena para respetar los minutos.
+        # Los modelos suelen quedarse ~6% cortos, así que se pide un poco de más.
+        per_scene = max(
+            90, round(1.1 * request["target_words"] / max(1, request["scenes"]))
+        )
         revision = ""
         if problems:
             revision = (
@@ -464,9 +776,10 @@ class StoryService:
             "Participantes que deben hablar (usá estos nombres exactos):\n"
             f"{_cast_block(request['participants'])}\n"
             f"{revision}\n"
-            "Escribí entre 8 y 16 líneas alternando narrador y personajes. Cada línea "
-            "es una sola intervención, de hasta 400 caracteres, sin acotaciones "
-            "técnicas ni encabezados.\n"
+            "Escribí entre 10 y 18 líneas alternando narrador y personajes; la escena "
+            f"entera tiene que rondar las {per_scene} palabras. Cada línea es una sola "
+            "intervención, de hasta 400 caracteres, sin acotaciones técnicas ni "
+            "encabezados.\n"
             'Devolvé JSON: {"numero": 1, "lineas": [{"participante": "string", "texto": "string"}]}'
         )
         data = chat_json(base, model, system, user, max_tokens=1400, temperature=0.8)
@@ -577,43 +890,65 @@ class StoryService:
     def _run(self, request: Dict[str, Any]) -> None:
         started = time.time()
         base = self.base_url()
-        model = request["model"] or self.default_model()
+        installed = self.installed_models()
+        orchestrator = request["orchestrator"] or self.default_orchestrator(installed)
+        writer = request["model"] or self.default_writer(installed)
         story_id = None
         try:
-            if not model:
-                raise RuntimeError("Elegí un modelo de Ollama para generar la historia.")
+            if not writer:
+                raise RuntimeError("Elegí un modelo redactor de Ollama para generar la historia.")
+            orchestrator = orchestrator or writer
+            with self._lock:
+                self._state["orchestrator"] = orchestrator
+                self._state["writer"] = writer
             total = max(1, 1 + request["scenes"] * 4)
             done = 0
 
-            def bump(agent: str, text: str) -> None:
+            def bump(agent: str, text: str, model: str = "") -> None:
                 nonlocal done
                 done += 1
-                self._log(agent, text, int(done * 95 / total))
+                self._log(agent, text, int(done * 95 / total), model=model)
 
-            self._log("arquitecto", "Armando premisa, personajes y escenas…", 2)
+            self._log(
+                "arquitecto",
+                f"Armando premisa, personajes y escenas con {orchestrator}…",
+                2,
+                model=orchestrator,
+            )
             outline = self._ask(
                 "arquitecto",
                 "El arquitecto no pudo cerrar el esqueleto.",
-                lambda: self._outline(request, base, model),
+                lambda: self._outline(request, base, orchestrator),
+                model=orchestrator,
             )
             if len(outline["escenas"]) < request["scenes"]:
                 self._log(
                     "arquitecto",
                     f"Devolvió {len(outline['escenas'])} de {request['scenes']} escenas; se pide de nuevo…",
+                    model=orchestrator,
                 )
                 try:
                     retry = self._ask(
                         "arquitecto",
                         "El arquitecto no completó las escenas que faltaban.",
-                        lambda: self._outline(request, base, model, strict=True),
+                        lambda: self._outline(request, base, orchestrator, strict=True),
+                        model=orchestrator,
                     )
                 except Exception:
                     retry = None
                 if retry and len(retry["escenas"]) > len(outline["escenas"]):
                     outline = retry
-                self._log("arquitecto", f"Quedaron {len(outline['escenas'])} escenas.")
+                self._log(
+                    "arquitecto",
+                    f"Quedaron {len(outline['escenas'])} escenas.",
+                    model=orchestrator,
+                )
             title = request["title"] or outline["titulo"] or "Historia sin título"
-            bump("arquitecto", f"Esqueleto listo: {len(outline['escenas'])} escenas.")
+            bump(
+                "arquitecto",
+                f"Esqueleto listo: {len(outline['escenas'])} escenas.",
+                orchestrator,
+            )
 
             scenes: List[Dict[str, Any]] = []
             total_scenes = len(outline["escenas"])
@@ -624,35 +959,40 @@ class StoryService:
                 self._log(
                     "guionista",
                     f"Escribiendo la escena {index} de {total_scenes} ({scene_title})…",
+                    model=writer,
                 )
                 try:
                     scene = self._ask(
                         "guionista",
                         f"El guionista no cerró la escena {index}.",
-                        lambda: self._scene_lines(request, outline, scene_ref, base, model),
+                        lambda: self._scene_lines(request, outline, scene_ref, base, writer),
+                        model=writer,
                     )
                 except Exception as exc:
                     self._log(
                         "guionista",
                         f"La escena {index} quedó afuera tras los reintentos: {_text(exc, 160)}",
+                        model=writer,
                     )
-                    bump("guionista", f"Escena {index} salteada.")
+                    bump("guionista", f"Escena {index} salteada.", writer)
                     continue
-                bump("guionista", f"Escena {index}: {len(scene['lines'])} líneas.")
+                bump("guionista", f"Escena {index}: {len(scene['lines'])} líneas.", writer)
 
                 narrative = self._review_safe(
-                    "narrativa", request, outline, scene, base, model
+                    "narrativa", request, outline, scene, base, orchestrator
                 )
                 characters = self._review_safe(
-                    "personajes", request, outline, scene, base, model
+                    "personajes", request, outline, scene, base, orchestrator
                 )
                 bump(
                     "critico",
                     f"Escena {index}: {len(narrative['problems'])} problemas de narrativa.",
+                    orchestrator,
                 )
                 bump(
                     "personajes",
                     f"Escena {index}: {len(characters['problems'])} problemas de personajes.",
+                    orchestrator,
                 )
 
                 problems = narrative["problems"] + characters["problems"]
@@ -662,33 +1002,36 @@ class StoryService:
                 }
                 scene["review"] = review
                 if not problems:
-                    bump("editor", f"Escena {index} sin cambios.")
+                    bump("editor", f"Escena {index} sin cambios.", writer)
                 else:
-                    self._log("editor", f"Corrigiendo la escena {index}…")
+                    self._log("editor", f"Corrigiendo la escena {index}…", model=writer)
                     try:
                         fixed = self._ask(
                             "editor",
                             f"El editor no cerró la escena {index}.",
                             lambda: self._scene_lines(
-                                request, outline, scene_ref, base, model,
+                                request, outline, scene_ref, base, writer,
                                 problems=problems, previous=scene,
                             ),
+                            model=writer,
                         )
                     except Exception as exc:
                         self._log(
                             "editor",
                             f"La escena {index} se queda como estaba: {_text(exc, 160)}",
+                            model=writer,
                         )
                         fixed = {"revised": False}
                     review["edited"] = fixed.get("revised") is not False
                     if review["edited"]:
                         fixed["review"] = review
                         scene = fixed
-                        bump("editor", f"Escena {index} reescrita.")
+                        bump("editor", f"Escena {index} reescrita.", writer)
                     else:
                         bump(
                             "editor",
                             f"Escena {index}: la corrección vino vacía, se mantiene la original.",
+                            writer,
                         )
                 scenes.append(scene)
 
@@ -697,7 +1040,20 @@ class StoryService:
                     "Ninguna escena se pudo escribir después de los reintentos. "
                     "Probá con otra descripción o con un modelo más grande."
                 )
-            story = self._assemble(request, outline, title, scenes, model, started)
+            with self._lock:
+                steps = [dict(item) for item in self._state["log"]]
+                retries = int(self._state.get("retries") or 0)
+            story = self._assemble(
+                request,
+                outline,
+                title,
+                scenes,
+                writer,
+                orchestrator,
+                steps,
+                retries,
+                started,
+            )
             path = self.save(story)
             story_id = story["id"]
             with self._lock:
@@ -729,7 +1085,10 @@ class StoryService:
         outline: Dict[str, Any],
         title: str,
         scenes: List[Dict[str, Any]],
-        model: str,
+        writer: str,
+        orchestrator: str,
+        steps: List[Dict[str, Any]],
+        retries: int,
         started: float,
     ) -> Dict[str, Any]:
         voices = {item["name"]: item["voice"] for item in request["participants"]}
@@ -754,12 +1113,31 @@ class StoryService:
             "characters": outline["personajes"],
             "participants": request["participants"],
             "scenes": scenes,
-            "model": model,
+            "model": writer,
+            "orchestrator": orchestrator,
             "created_at": stamp.isoformat(timespec="seconds"),
+            # Todo lo que hizo falta para llegar a esta historia, guardado con
+            # ella: la idea original, la duración, los modelos y los pasos de
+            # cada agente.
+            "generation": {
+                "idea": request["idea"],
+                "minutes": request["minutes"],
+                "target_words": request["target_words"],
+                "category": request["category"],
+                "category_label": self.category(request["category"])["label"],
+                "orchestrator": orchestrator,
+                "writer": writer,
+                "started_at": datetime.fromtimestamp(started).isoformat(timespec="seconds"),
+                "seconds": round(time.time() - started, 1),
+                "retries": retries,
+                "steps": steps,
+            },
             "stats": {
                 "scenes": len(scenes),
                 "lines": lines_total,
                 "words": words,
+                # Minutos de audio esperados: así se ve si se respetó la duración.
+                "narration_minutes": round(words / WORDS_PER_MINUTE, 1),
                 "seconds": round(time.time() - started, 1),
             },
         }
@@ -770,7 +1148,7 @@ class StoryService:
         for engine, voices in TTS_VOICES.items():
             if voice in voices:
                 return engine
-        return "kokoro"
+        return "supertonic"
 
     def audio_path(self, story_id: str) -> Path:
         self._path(story_id)  # valida el identificador
@@ -924,6 +1302,7 @@ class StoryService:
             except Exception:
                 continue
             stats = data.get("stats") or {}
+            generation = data.get("generation") or {}
             story_id = data.get("id") or file.stem
             try:
                 has_audio = self.audio_path(story_id).exists()
@@ -935,6 +1314,11 @@ class StoryService:
                     "title": data.get("title") or file.stem,
                     "category_label": data.get("category_label") or "",
                     "created_at": data.get("created_at") or "",
+                    "idea": generation.get("idea") or data.get("prompt") or "",
+                    "minutes": generation.get("minutes"),
+                    "orchestrator": data.get("orchestrator") or generation.get("orchestrator") or "",
+                    "writer": generation.get("writer") or data.get("model") or "",
+                    "steps": len(generation.get("steps") or []),
                     "scenes": stats.get("scenes") or len(data.get("scenes") or []),
                     "lines": stats.get("lines") or 0,
                     "words": stats.get("words") or 0,
