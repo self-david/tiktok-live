@@ -1,0 +1,463 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+const DEFAULT_PARTICIPANT = { name: "Narrador", voice: "ef_dora", role: "narrador", personality: "" };
+const FALLBACK_VOICES = {
+  kokoro: ["ef_dora", "em_alex", "em_santa"],
+  supertonic: ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"],
+};
+
+function shortDate(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("es-AR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+export default function Creator({ enginePort, engine }) {
+  const api = `http://127.0.0.1:${enginePort || 8799}`;
+  const [status, setStatus] = useState(null);
+  const [items, setItems] = useState([]);
+  const [voices, setVoices] = useState(FALLBACK_VOICES);
+  const [form, setForm] = useState({
+    title: "",
+    description: "",
+    prompt: "",
+    category: "terror",
+    scenes: 4,
+    model: "",
+  });
+  const [participants, setParticipants] = useState([{ ...DEFAULT_PARTICIPANT }]);
+  const [msg, setMsg] = useState("");
+  const [story, setStory] = useState(null);
+  const nextId = useRef(1);
+
+  const voiceOptions = useMemo(() => {
+    const out = [];
+    for (const [engineName, list] of Object.entries(voices || {})) {
+      for (const voice of list || []) {
+        out.push({ value: voice, label: `${engineName === "kokoro" ? "Kokoro" : "Supertonic"} · ${voice}` });
+      }
+    }
+    return out;
+  }, [voices]);
+
+  const loadStatus = async () => {
+    try {
+      const response = await fetch(`${api}/api/stories/status`, { cache: "no-store" });
+      setStatus(await response.json());
+    } catch {
+      setStatus(null);
+    }
+  };
+
+  const loadItems = async () => {
+    try {
+      const response = await fetch(`${api}/api/stories`, { cache: "no-store" });
+      const data = await response.json();
+      setItems(data.items || []);
+    } catch {
+      setItems([]);
+    }
+  };
+
+  useEffect(() => {
+    loadStatus();
+    loadItems();
+    fetch(`${api}/api/tts/status`, { cache: "no-store" })
+      .then((response) => response.json())
+      .then((data) => {
+        const engines = data?.engines || {};
+        const next = {};
+        for (const [key, meta] of Object.entries(engines)) {
+          if (Array.isArray(meta?.voices) && meta.voices.length) next[key] = meta.voices;
+        }
+        if (Object.keys(next).length) setVoices(next);
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [api]);
+
+  // Poll while a story is being written, then refresh the saved list.
+  useEffect(() => {
+    if (!status?.running) return undefined;
+    const id = setInterval(async () => {
+      const before = status;
+      await loadStatus();
+      if (before?.running) loadItems();
+    }, 2000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status?.running, api]);
+
+  useEffect(() => {
+    if (status && !status.running && status.percent === 100) loadItems();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status?.percent, status?.running]);
+
+  // El motor propone el modelo más chico instalado para el creador.
+  useEffect(() => {
+    if (!status?.model) return;
+    setForm((prev) => (prev.model ? prev : { ...prev, model: status.model }));
+  }, [status?.model]);
+
+  const set = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
+
+  const addParticipant = () => {
+    setParticipants((prev) => [
+      ...prev,
+      {
+        id: nextId.current++,
+        name: `Personaje ${prev.length}`,
+        voice: voiceOptions[0]?.value || "ef_dora",
+        role: "personaje",
+        personality: "",
+      },
+    ]);
+  };
+
+  const editParticipant = (id, key, value) =>
+    setParticipants((prev) => prev.map((item) => (item.id === id ? { ...item, [key]: value } : item)));
+
+  const removeParticipant = (id) =>
+    setParticipants((prev) => prev.filter((item) => item.id !== id));
+
+  const generate = async () => {
+    setMsg("");
+    if (!form.description.trim() && !form.prompt.trim()) {
+      setMsg("Escribí una descripción o un prompt inicial.");
+      return;
+    }
+    if (!participants.length) {
+      setMsg("Agregá al menos un participante con su voz.");
+      return;
+    }
+    const body = {
+      ...form,
+      model: form.model || status?.model || "",
+      scenes: Number(form.scenes) || 4,
+      participants: participants.map(({ name, voice, role, personality }) => ({
+        name,
+        voice,
+        role,
+        personality,
+      })),
+    };
+    try {
+      const response = await fetch(`${api}/api/stories/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setMsg(data.error || "No se pudo iniciar la historia.");
+        return;
+      }
+      setStatus(data);
+      setStory(null);
+    } catch {
+      setMsg("El motor local no responde.");
+    }
+  };
+
+  const openStory = async (id) => {
+    try {
+      const response = await fetch(`${api}/api/stories/${encodeURIComponent(id)}`, {
+        cache: "no-store",
+      });
+      if (!response.ok) throw new Error();
+      setStory(await response.json());
+    } catch {
+      setMsg("No se pudo abrir la historia.");
+    }
+  };
+
+  const removeStory = async (id) => {
+    try {
+      await fetch(`${api}/api/stories/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (story?.id === id) setStory(null);
+      loadItems();
+    } catch {
+      setMsg("No se pudo borrar la historia.");
+    }
+  };
+
+  const categories = status?.categories || [];
+  const running = Boolean(status?.running);
+  const log = status?.log || [];
+
+  return (
+    <main className="grid">
+      <div className="col">
+        <section className="card">
+          <div className="card__head">
+            <div>
+              <h2>Nueva historia</h2>
+              <p className="hint">
+                Un equipo de agentes escribe la historia y la guarda como archivo JSON
+                para reproducirla después.
+              </p>
+            </div>
+            <span className={`pill pill--sm ${engine === "ok" ? "pill--ok" : "pill--bad"}`}>
+              <i className={`dot dot--${engine === "ok" ? "ok" : "bad"}`} />
+              {engine === "ok" ? "Motor activo" : "Motor sin conexión"}
+            </span>
+          </div>
+
+          <label className="field">
+            <span className="field__label">Título (opcional)</span>
+            <input
+              className="input"
+              value={form.title}
+              placeholder="La casa de al lado"
+              onChange={(event) => set("title", event.target.value)}
+            />
+          </label>
+
+          <label className="field">
+            <span className="field__label">Categoría</span>
+            <select
+              className="input"
+              value={form.category}
+              onChange={(event) => set("category", event.target.value)}
+            >
+              {(categories.length
+                ? categories
+                : [{ id: "terror", label: "Terror" }, { id: "reddit", label: "Historias de Reddit" }]
+              ).map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            {categories.find((item) => item.id === form.category)?.brief && (
+              <span className="hint">{categories.find((item) => item.id === form.category).brief}</span>
+            )}
+          </label>
+
+          <label className="field">
+            <span className="field__label">Descripción de la historia</span>
+            <textarea
+              className="input ai-textarea"
+              value={form.description}
+              placeholder="Un hombre vuelve al pueblo donde creció y descubre que nadie recuerda a su hermano."
+              onChange={(event) => set("description", event.target.value)}
+            />
+          </label>
+
+          <label className="field">
+            <span className="field__label">Prompt inicial</span>
+            <textarea
+              className="input ai-textarea"
+              value={form.prompt}
+              placeholder="Contala en primera persona, con un giro final que deje al oyente incómodo."
+              onChange={(event) => set("prompt", event.target.value)}
+            />
+          </label>
+
+          <label className="field">
+            <span className="field__label">Escenas</span>
+            <input
+              className="input"
+              type="number"
+              min="1"
+              max="8"
+              value={form.scenes}
+              onChange={(event) => set("scenes", event.target.value)}
+            />
+            <span className="hint">Cada escena pasa por guion, revisión de narrativa y de personajes.</span>
+          </label>
+
+          <label className="field">
+            <span className="field__label">Modelo</span>
+            <select
+              className="input"
+              value={form.model}
+              onChange={(event) => set("model", event.target.value)}
+            >
+              {(status?.models || []).map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+              {form.model && !(status?.models || []).includes(form.model) && (
+                <option value={form.model}>{form.model}</option>
+              )}
+            </select>
+            <span className="hint">
+              Por defecto se usa el modelo más chico instalado: cada historia hace muchas
+              llamadas al modelo.
+            </span>
+          </label>
+
+          <div className="card__head">
+            <div>
+              <h2>Participantes</h2>
+              <p className="hint">Las voces que leen la historia. El primero es el narrador.</p>
+            </div>
+            <button className="btn btn--ghost btn--sm" onClick={addParticipant}>
+              + Participante
+            </button>
+          </div>
+
+          {participants.map((item) => (
+            <div className="story-participant" key={item.id}>
+              <input
+                className="input"
+                value={item.name}
+                placeholder="Nombre"
+                onChange={(event) => editParticipant(item.id, "name", event.target.value)}
+              />
+              <select
+                className="input"
+                value={item.voice}
+                onChange={(event) => editParticipant(item.id, "voice", event.target.value)}
+              >
+                {voiceOptions.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              <select
+                className="input"
+                value={item.role}
+                onChange={(event) => editParticipant(item.id, "role", event.target.value)}
+              >
+                <option value="narrador">Narrador</option>
+                <option value="personaje">Personaje</option>
+              </select>
+              <button
+                className="icon-btn"
+                title="Quitar"
+                onClick={() => removeParticipant(item.id)}
+                disabled={participants.length <= 1}
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+
+          <div className="actions actions--end">
+            {msg && <span className="hint">{msg}</span>}
+            <button className="btn btn--primary" onClick={generate} disabled={running}>
+              {running ? "Generando…" : "Generar historia"}
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <div className="col">
+        <section className="card">
+          <div className="card__head">
+            <div>
+              <h2>Equipo de agentes</h2>
+              <p className="hint">
+                Arquitecto, guionista, crítico de narrativa, validador de personajes y editor.
+              </p>
+            </div>
+            <span className={`pill pill--sm ${running ? "pill--pending" : "pill--idle"}`}>
+              {running ? `${status?.percent || 0}%` : status?.step === "error" ? "Error" : "En espera"}
+            </span>
+          </div>
+
+          {status?.error && <div className="banner banner--bad">{status.error}</div>}
+          {status?.story_id && !running && !status?.error && (
+            <div className="banner banner--ok">
+              Historia guardada como <code>{status.story_id}.json</code>.
+              <button className="btn btn--ghost btn--sm" onClick={() => openStory(status.story_id)}>
+                Ver
+              </button>
+            </div>
+          )}
+
+          <div className="story-log">
+            {log.length === 0 && <p className="hint">Todavía no generaste ninguna historia.</p>}
+            {log.map((entry, index) => (
+              <div className="story-log__item" key={`${entry.at}-${index}`}>
+                <span className="tag">{entry.agent}</span>
+                <span>{entry.text}</span>
+              </div>
+            ))}
+          </div>
+
+          {status?.dir && <p className="hint hint--mono">{status.dir}</p>}
+        </section>
+
+        <section className="card">
+          <div className="card__head">
+            <div>
+              <h2>Historias guardadas</h2>
+              <p className="hint">{items.length} archivo(s) JSON en disco.</p>
+            </div>
+            <button className="btn btn--ghost btn--sm" onClick={loadItems}>
+              Actualizar
+            </button>
+          </div>
+
+          {items.length === 0 && <p className="hint">Todavía no hay historias.</p>}
+          {items.map((item) => (
+            <div className="story-row" key={item.id}>
+              <div>
+                <strong>{item.title}</strong>
+                <span className="hint">
+                  {item.category_label} · {item.scenes} escenas · {item.words} palabras ·{" "}
+                  {shortDate(item.created_at)}
+                </span>
+              </div>
+              <div className="actions">
+                <button className="btn btn--ghost btn--sm" onClick={() => openStory(item.id)}>
+                  Ver
+                </button>
+                <button className="btn btn--danger btn--sm" onClick={() => removeStory(item.id)}>
+                  Borrar
+                </button>
+              </div>
+            </div>
+          ))}
+        </section>
+      </div>
+
+      {story && (
+        <div className="col col--wide">
+          <section className="card">
+            <div className="card__head">
+              <div>
+                <h2>{story.title}</h2>
+                <p className="hint">
+                  {story.category_label} · {story.stats?.scenes} escenas ·{" "}
+                  {story.stats?.lines} líneas · {story.stats?.words} palabras · modelo{" "}
+                  {story.model}
+                </p>
+              </div>
+              <button className="btn btn--ghost btn--sm" onClick={() => setStory(null)}>
+                Cerrar
+              </button>
+            </div>
+
+            <p className="hint">{story.premise}</p>
+
+            {story.scenes?.map((scene) => (
+              <div className="story-scene" key={scene.number}>
+                <h3>
+                  {scene.number}. {scene.title}
+                </h3>
+                {(scene.lines || []).map((line, index) => (
+                  <p className="story-line" key={`${scene.number}-${index}`}>
+                    <span className="story-speaker">{line.participant}</span> {line.text}
+                  </p>
+                ))}
+                {scene.review?.edited && <p className="hint">Escena corregida por el editor.</p>}
+              </div>
+            ))}
+          </section>
+        </div>
+      )}
+    </main>
+  );
+}

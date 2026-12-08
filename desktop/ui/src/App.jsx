@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
+import Creator from "./Creator";
 import Settings from "./Settings";
 import "./App.css";
 
@@ -120,6 +121,7 @@ export default function App() {
   const [filter, setFilter] = useState("all");
   const [counts, setCounts] = useState(EMPTY_COUNTS);
   const [enginePort, setEnginePort] = useState(DEFAULT_PORT);
+  const [engineHealth, setEngineHealth] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateState, setUpdateState] = useState("idle"); // idle | checking | available | downloading | error
   const [updateProgress, setUpdateProgress] = useState(0);
@@ -253,6 +255,41 @@ export default function App() {
       clearInterval(id);
     };
   }, [enginePort]);
+
+  // If the engine is down, ask the shell whether its files are complete.
+  useEffect(() => {
+    if (engine === "ok") {
+      setEngineHealth(null);
+      return undefined;
+    }
+    if (engine !== "down" || !window.__TAURI__?.core?.invoke) return undefined;
+    let alive = true;
+    invoke("engine_health")
+      .then((health) => {
+        if (alive) setEngineHealth(health);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [engine]);
+
+  const repairEngine = async () => {
+    try {
+      await invoke("open_engine_download");
+    } catch {
+      window.open("https://github.com/self-david/tiktok-live/releases/latest", "_blank");
+    }
+  };
+
+  const restartEngine = async () => {
+    try {
+      const port = await invoke("restart_engine");
+      if (typeof port === "number" && port > 0) setEnginePort(port);
+    } catch (error) {
+      setNotice({ tone: "bad", text: String(error) });
+    }
+  };
 
   // Initial gift map. Retries while the engine is still starting.
   useEffect(() => {
@@ -539,6 +576,12 @@ export default function App() {
             Panel
           </button>
           <button
+            className={`nav__btn ${view === "creator" ? "nav__btn--active" : ""}`}
+            onClick={() => setView("creator")}
+          >
+            Creador
+          </button>
+          <button
             className={`nav__btn ${view === "settings" ? "nav__btn--active" : ""}`}
             onClick={() => setView("settings")}
           >
@@ -563,11 +606,35 @@ export default function App() {
       {engine === "down" && (
         <div className="banner banner--bad">
           <span>
-            No se pudo conectar con el motor local en <code>127.0.0.1:{enginePort}</code>.
+            {engineHealth && !engineHealth.ok ? (
+              engineHealth.missing?.length ? (
+                <>
+                  El motor local quedó incompleto: falta <code>{engineHealth.missing.join(", ")}</code>.
+                  Reinstalá la app para reponerlo (tus ajustes y modelos se conservan).
+                </>
+              ) : (
+                <>El motor local no está instalado en este equipo.</>
+              )
+            ) : (
+              <>
+                No se pudo conectar con el motor local en <code>127.0.0.1:{enginePort}</code>.
+              </>
+            )}
           </span>
-          <button className="btn btn--ghost btn--sm" onClick={() => window.location.reload()}>
-            Reintentar
-          </button>
+          {engineHealth && !engineHealth.ok ? (
+            <button className="btn btn--primary btn--sm" onClick={repairEngine}>
+              Descargar instalador
+            </button>
+          ) : (
+            <>
+              <button className="btn btn--ghost btn--sm" onClick={restartEngine}>
+                Reiniciar motor
+              </button>
+              <button className="btn btn--ghost btn--sm" onClick={() => window.location.reload()}>
+                Reintentar
+              </button>
+            </>
+          )}
         </div>
       )}
 
@@ -812,6 +879,8 @@ export default function App() {
           </section>
         </div>
       </main>
+      ) : view === "creator" ? (
+        <Creator enginePort={enginePort} engine={engine} />
       ) : (
         <Settings
           settings={settings}

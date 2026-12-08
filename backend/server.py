@@ -32,6 +32,11 @@ TTS_MODELS_DIR = Path(
     os.getenv("TIKTOK_TTS_DIR")
     or (Path(os.getenv("APPDATA") or Path.home()) / "TikTokLiveDesktop" / "models" / "tts")
 )
+# Stories written by the creator panel (one JSON file per story).
+STORIES_DIR = Path(
+    os.getenv("TIKTOK_STORIES_DIR")
+    or (Path(os.getenv("APPDATA") or Path.home()) / "TikTokLiveDesktop" / "stories")
+)
 
 try:
     from .core.bus import EventBus
@@ -42,6 +47,7 @@ try:
     from .core.logic.processor import GiftProcessor
     from .core.logic.ai import AIService
     from .core.logic.tts import TTSService
+    from .core.logic.stories import StoryService
     from .core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
     from .core.events import Action, Event, User
 except ImportError:
@@ -53,6 +59,7 @@ except ImportError:
     from core.logic.processor import GiftProcessor
     from core.logic.ai import AIService
     from core.logic.tts import TTSService
+    from core.logic.stories import StoryService
     from core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
     from core.events import Action, Event, User
 
@@ -71,6 +78,7 @@ processor = GiftProcessor(gift_map=gift_map, queue=queue, transport=transport)
 ai = AIService(transport=transport)
 tts = TTSService(models_dir=TTS_MODELS_DIR)
 ai.attach_tts(tts)
+stories = StoryService(stories_dir=STORIES_DIR, ai=ai)
 
 # Adapter registry (managed by bot.py / endpoints)
 active_adapter: Dict[str, Any] = {
@@ -251,6 +259,37 @@ def create_app() -> FastAPI:
         if not path.exists():
             return JSONResponse({"error": "not found"}, status_code=404)
         return FileResponse(str(path), media_type="audio/wav")
+
+    @app.get("/api/stories/status")
+    async def stories_status() -> JSONResponse:
+        return JSONResponse(stories.status())
+
+    @app.post("/api/stories/create")
+    async def stories_create(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            return JSONResponse({"ok": True, **stories.start(payload)})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.get("/api/stories")
+    async def stories_list() -> JSONResponse:
+        return JSONResponse({"ok": True, "items": stories.list()})
+
+    @app.get("/api/stories/{story_id}")
+    async def stories_get(story_id: str) -> JSONResponse:
+        try:
+            return JSONResponse(stories.load(story_id))
+        except FileNotFoundError:
+            return JSONResponse({"error": "no encontrada"}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    @app.delete("/api/stories/{story_id}")
+    async def stories_delete(story_id: str) -> JSONResponse:
+        try:
+            return JSONResponse({"ok": stories.delete(story_id)})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
     @app.post("/api/preview")
     async def preview() -> JSONResponse:

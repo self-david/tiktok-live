@@ -31,6 +31,11 @@ HTTP:
 - `POST /api/tts/download` body `{ engine }` → descarga el modelo de voz en segundo plano
 - `POST /api/tts/test` body `{ tts, text? }` → genera un WAV de prueba y devuelve su URL
 - `GET /api/tts/audio/<archivo>.wav` → audio sintetizado (se borra a los 10 minutos)
+- `GET /api/stories/status` → estado del creador: categorías, progreso, log de agentes y carpeta
+- `POST /api/stories/create` body `{ title?, description, prompt, category, scenes, participants: [{name, voice, role, personality}] }` → inicia la generación en segundo plano
+- `GET /api/stories` → historias guardadas (`{ ok, items: [{id, title, category_label, created_at, scenes, lines, words, file}] }`)
+- `GET /api/stories/<id>` → historia completa (JSON del archivo)
+- `DELETE /api/stories/<id>` → borra el archivo
 - `WS /ws`
 
 `state` is one of `idle`, `connecting`, `connected`, `ended`, `offline`, `error`, `stopped`.
@@ -46,6 +51,46 @@ sherpa-onnx on CPU. Models are downloaded on demand to
 `%APPDATA%/TikTokLiveDesktop/models/tts` and cached audio goes to
 `%APPDATA%/TikTokLiveDesktop/models/audio`. If the voice is off, disabled, or the model is
 missing, the `ai` message carries `audio: null` and only the text is shown.
+
+## Story creator
+
+The creator panel runs a small agent pipeline against the local Ollama model
+(`backend/core/logic/stories.py`): an architect drafts premise, characters and
+scenes, a writer expands each scene into lines cast to the participants, then a
+narrative critic and a character validator review that scene and an editor
+rewrites it once if either found problems.
+
+Each story is written to `%APPDATA%/TikTokLiveDesktop/stories/<fecha>-<slug>.json`
+(override with `TIKTOK_STORIES_DIR`). Shape:
+
+```json
+{
+  "version": 1,
+  "id": "20261208-092710-la-puerta-del-fondo",
+  "title": "...",
+  "category": "terror",
+  "category_label": "Terror",
+  "description": "...",
+  "prompt": "...",
+  "premise": "...",
+  "characters": [{ "nombre": "...", "rol": "...", "descripcion": "..." }],
+  "participants": [{ "name": "Narradora", "voice": "ef_dora", "role": "narrador", "personality": "..." }],
+  "scenes": [
+    {
+      "number": 1,
+      "title": "...",
+      "lines": [{ "participant": "Narradora", "voice": "ef_dora", "text": "..." }],
+      "review": { "narrative": [], "characters": [], "edited": true }
+    }
+  ],
+  "model": "nemotron-3.5-bolt:e4b",
+  "created_at": "2026-12-08T09:27:10",
+  "stats": { "scenes": 1, "lines": 10, "words": 109, "seconds": 299.8 }
+}
+```
+
+Every line carries its `voice`, so a later player can synthesize audio per
+participant without re-reading the story configuration.
 
 The server sends permissive CORS headers because the desktop UI runs on
 `http://tauri.localhost` (or the Vite dev server) while the engine listens on
