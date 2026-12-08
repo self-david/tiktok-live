@@ -199,6 +199,47 @@ def _cast_block(participants: List[Dict[str, str]]) -> str:
     return "\n".join(rows)
 
 
+def _voice_block(participants: List[Dict[str, str]]) -> str:
+    """Personalidad de cada voz: el guionista tiene que respetarla."""
+    rows = []
+    for item in participants:
+        personality = item["personality"] or (
+            "sin rasgos definidos: deducilos de la premisa y mantenelos iguales"
+        )
+        rows.append(f"- {item['name']} · {item['role']} · {personality}")
+    return "\n".join(rows)
+
+
+def _state_block(state: Optional[List[Dict[str, Any]]], limit: int = 12) -> str:
+    """Lo que ya ocurrió, en una línea por escena, más el último cierre."""
+    if not state:
+        return ""
+    rows = []
+    for item in state[-limit:]:
+        summary = _text(item.get("resumen"), 300)
+        if summary:
+            rows.append(
+                f"- Escena {item.get('numero')} «{_text(item.get('titulo'), 80)}»: "
+                f"{summary}"
+            )
+    if not rows:
+        return ""
+    text = "Lo que ya ocurrió (no lo repitas ni lo contradigas):\n" + "\n".join(rows) + "\n"
+    last_line = _text(state[-1].get("last_line"), 240)
+    if last_line:
+        text += f"\nÚltima línea de la escena anterior: «{last_line}»\n\n"
+    return text
+
+
+def _fallback_summary(scene: Dict[str, Any]) -> str:
+    """Sin resumen del orquestador, el cierre de la escena sirve de estado."""
+    for line in reversed(scene.get("lines") or []):
+        text = _text(line.get("text"), 300)
+        if text:
+            return text
+    return ""
+
+
 def _normalize_categories(raw: Any) -> List[Dict[str, str]]:
     out: List[Dict[str, str]] = []
     seen = set()
@@ -545,7 +586,8 @@ class StoryService:
             "descripción resume la historia en dos o tres frases; el prompt inicial "
             "explica cómo contarla (voz, tono, punto de vista y giro final).\n"
             f"Devolvé exactamente {scenes_wanted} escenas, numeradas desde 1 y con un "
-            "objetivo concreto cada una.\n"
+            "objetivo concreto cada una; cada escena tiene que cerrar con un hecho "
+            "concreto (un objeto que cambia de lugar, una decisión o una revelación).\n"
             "Máximo 4 personajes con nombres propios distintos.\n"
             "Devolvé JSON con esta forma exacta:\n"
             '{"titulo": "string", "descripcion": "string", "prompt_inicial": "string", '
@@ -709,7 +751,8 @@ class StoryService:
             + "\n"
             "Armá el esqueleto de la historia. Sólo los participantes con rol "
             "'personaje' pueden ser personajes de la trama; el narrador no es un "
-            "personaje.\n"
+            "personaje. Cada objetivo describe un hecho concreto que cambia la "
+            "situación, no una atmósfera.\n"
             "Devolvé JSON con esta forma exacta:\n"
             '{"titulo": "string", "premisa": "string", '
             '"personajes": [{"nombre": "string", "rol": "protagonista|antagonista|secundario", "descripcion": "string"}], '
@@ -743,6 +786,9 @@ class StoryService:
         model: str,
         problems: Optional[List[str]] = None,
         previous: Optional[Dict[str, Any]] = None,
+        state: Optional[List[Dict[str, Any]]] = None,
+        next_goal: str = "",
+        last: bool = False,
     ) -> Dict[str, Any]:
         category = self.category(request["category"])
         system = (
@@ -760,7 +806,9 @@ class StoryService:
             revision = (
                 "\nLa versión anterior tenía estos problemas; corregilos:\n"
                 + "\n".join(f"- {item}" for item in problems[:8])
-                + "\n"
+                + "\nAplicá cada problema uno por uno: la versión nueva tiene que "
+                "resolverlos todos, sin acortar la escena ni cambiar la voz de los "
+                "personajes.\n"
             )
             if previous and previous.get("lines"):
                 revision += (
@@ -768,14 +816,31 @@ class StoryService:
                     + json.dumps(previous.get("lines"), ensure_ascii=False)[:2000]
                     + "\n"
                 )
+        closing = (
+            "\nCerrá la escena con un hecho concreto y visible: un objeto que cambia "
+            "de lugar, una decisión que se toma o una revelación. No cierres con una "
+            "reflexión, una pregunta retórica ni una imagen poética.\n"
+        )
+        if next_goal:
+            closing += (
+                "La escena siguiente arranca desde ese hecho; su objetivo es: "
+                f"{_text(next_goal, 300)}\n"
+            )
+        elif last:
+            closing += (
+                "Es la última escena: ese hecho final tiene que cerrar la premisa.\n"
+            )
         user = (
             f"Historia: {outline['titulo']}\nPremisa: {outline['premisa']}\n\n"
             f"Personajes: {json.dumps(outline['personajes'], ensure_ascii=False)[:1200]}\n\n"
+            f"{_state_block(state)}"
             f"Escena {scene.get('numero', 1)}: {_text(scene.get('titulo'), 160)}. "
             f"Objetivo: {_text(scene.get('objetivo'), 300)}\n\n"
-            "Participantes que deben hablar (usá estos nombres exactos):\n"
-            f"{_cast_block(request['participants'])}\n"
-            f"{revision}\n"
+            "Voces (usá estos nombres exactos; cada uno habla y actúa según su "
+            "personalidad, y el narrador no es un personaje):\n"
+            f"{_voice_block(request['participants'])}\n"
+            f"{revision}"
+            f"{closing}\n"
             "Escribí entre 10 y 18 líneas alternando narrador y personajes; la escena "
             f"entera tiene que rondar las {per_scene} palabras. Cada línea es una sola "
             "intervención, de hasta 400 caracteres, sin acotaciones técnicas ni "
@@ -819,6 +884,36 @@ class StoryService:
             "revised": True,
         }
 
+    def _scene_summary(
+        self,
+        outline: Dict[str, Any],
+        scene: Dict[str, Any],
+        base: str,
+        model: str,
+    ) -> str:
+        """Una frase con el cambio concreto que deja la escena.
+
+        Es el estado acumulado que reciben las escenas siguientes: sin esto el
+        guionista repite la misma situación escena tras escena.
+        """
+        system = (
+            "Sos el continuista de un canal de narrativa. Leés una escena y "
+            "devolvés sólo el JSON pedido, sin explicaciones."
+        )
+        lines = "\n".join(
+            f"{line['participant']}: {line['text']}" for line in scene["lines"]
+        )[:3000]
+        user = (
+            f"Premisa: {outline['premisa']}\n"
+            f"Escena {scene['number']} «{scene['title']}»:\n{lines}\n\n"
+            "Resumí en una sola frase de hasta 30 palabras el hecho concreto que "
+            "deja esta escena: qué cambió, quién lo hizo y qué quedó pendiente. "
+            "Sin imágenes poéticas ni opiniones.\n"
+            'Devolvé JSON: {"resumen": "string"}'
+        )
+        data = chat_json(base, model, system, user, max_tokens=180, temperature=0.2)
+        return _text(data.get("resumen") or data.get("summary"), 300)
+
     def _review(
         self,
         kind: str,
@@ -827,6 +922,7 @@ class StoryService:
         scene: Dict[str, Any],
         base: str,
         model: str,
+        state: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         if kind == "narrativa":
             system = (
@@ -836,7 +932,9 @@ class StoryService:
             focus = (
                 "Buscá incoherencias con la premisa, cabos sueltos, cambios de "
                 "escenario sin transición, repeticiones y un final de escena que no "
-                "empuje la historia."
+                "empuje la historia. Verificá además que la escena cierre con un "
+                "hecho concreto (un objeto que cambia de lugar, una decisión o una "
+                "revelación) y que no repita algo que ya pasó antes."
             )
         else:
             system = (
@@ -851,6 +949,7 @@ class StoryService:
         cast = ", ".join(item["name"] for item in request["participants"])
         user = (
             f"Premisa: {outline['premisa']}\n"
+            f"{_state_block(state)}"
             f"Personajes: {json.dumps(outline['personajes'], ensure_ascii=False)[:1200]}\n"
             f"Participantes: {cast}\n\n"
             f"Escena {scene['number']} «{scene['title']}»:\n"
@@ -874,6 +973,7 @@ class StoryService:
         scene: Dict[str, Any],
         base: str,
         model: str,
+        state: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """A failed review keeps the scene; it must not end the story."""
         agent = "critico" if kind == "narrativa" else "personajes"
@@ -881,7 +981,9 @@ class StoryService:
             return self._ask(
                 agent,
                 f"La revisión de {kind} no respondió bien.",
-                lambda: self._review(kind, request, outline, scene, base, model),
+                lambda: self._review(
+                    kind, request, outline, scene, base, model, state=state
+                ),
             )
         except Exception as exc:
             self._log(agent, f"Se salteó la revisión de {kind}: {_text(exc, 160)}")
@@ -901,7 +1003,7 @@ class StoryService:
             with self._lock:
                 self._state["orchestrator"] = orchestrator
                 self._state["writer"] = writer
-            total = max(1, 1 + request["scenes"] * 4)
+            total = max(1, 1 + request["scenes"] * 5)
             done = 0
 
             def bump(agent: str, text: str, model: str = "") -> None:
@@ -952,10 +1054,18 @@ class StoryService:
 
             scenes: List[Dict[str, Any]] = []
             total_scenes = len(outline["escenas"])
+            # Estado acumulado: lo que cada escena dejó, para que la siguiente
+            # avance en vez de repetir la situación.
+            state: List[Dict[str, Any]] = []
             for index, raw_scene in enumerate(outline["escenas"], start=1):
                 scene_ref = dict(raw_scene)
                 scene_ref.setdefault("numero", index)
                 scene_title = _text(scene_ref.get("titulo"), 80) or f"escena {index}"
+                next_goal = (
+                    _text(outline["escenas"][index].get("objetivo"), 300)
+                    if index < total_scenes
+                    else ""
+                )
                 self._log(
                     "guionista",
                     f"Escribiendo la escena {index} de {total_scenes} ({scene_title})…",
@@ -965,7 +1075,11 @@ class StoryService:
                     scene = self._ask(
                         "guionista",
                         f"El guionista no cerró la escena {index}.",
-                        lambda: self._scene_lines(request, outline, scene_ref, base, writer),
+                        lambda: self._scene_lines(
+                            request, outline, scene_ref, base, writer,
+                            state=state, next_goal=next_goal,
+                            last=index >= total_scenes,
+                        ),
                         model=writer,
                     )
                 except Exception as exc:
@@ -979,10 +1093,10 @@ class StoryService:
                 bump("guionista", f"Escena {index}: {len(scene['lines'])} líneas.", writer)
 
                 narrative = self._review_safe(
-                    "narrativa", request, outline, scene, base, orchestrator
+                    "narrativa", request, outline, scene, base, orchestrator, state=state
                 )
                 characters = self._review_safe(
-                    "personajes", request, outline, scene, base, orchestrator
+                    "personajes", request, outline, scene, base, orchestrator, state=state
                 )
                 bump(
                     "critico",
@@ -1011,7 +1125,8 @@ class StoryService:
                             f"El editor no cerró la escena {index}.",
                             lambda: self._scene_lines(
                                 request, outline, scene_ref, base, writer,
-                                problems=problems, previous=scene,
+                                problems=problems, previous=scene, state=state,
+                                next_goal=next_goal, last=index >= total_scenes,
                             ),
                             model=writer,
                         )
@@ -1033,6 +1148,42 @@ class StoryService:
                             f"Escena {index}: la corrección vino vacía, se mantiene la original.",
                             writer,
                         )
+                # Cierre de la escena: una frase con el hecho concreto, que es el
+                # estado que reciben las siguientes.
+                try:
+                    summary = self._ask(
+                        "arquitecto",
+                        f"El continuista no resumió la escena {index}.",
+                        lambda: self._scene_summary(outline, scene, base, orchestrator),
+                        model=orchestrator,
+                    )
+                except Exception as exc:
+                    self._log(
+                        "arquitecto",
+                        f"La escena {index} sigue sin resumen: {_text(exc, 160)}",
+                        model=orchestrator,
+                    )
+                    summary = ""
+                summary = summary or _fallback_summary(scene)
+                scene["summary"] = summary
+                last_line = ""
+                for line in reversed(scene["lines"]):
+                    last_line = _text(line.get("text"), 240)
+                    if last_line:
+                        break
+                state.append(
+                    {
+                        "numero": index,
+                        "titulo": scene_title,
+                        "resumen": summary,
+                        "last_line": last_line,
+                    }
+                )
+                bump(
+                    "arquitecto",
+                    f"Escena {index}: estado de la historia actualizado.",
+                    orchestrator,
+                )
                 scenes.append(scene)
 
             if not scenes:
