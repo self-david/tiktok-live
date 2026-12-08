@@ -9,8 +9,10 @@ participants (the voices that will read it). Each step is a separate agent:
     personajes -> per-character consistency problems
     editor     -> rewrites only the scenes that got problems (one pass)
 
-The result is saved as JSON in %APPDATA%/TikTokLiveDesktop/stories/<id>.json so
-it can be played later. Nothing is rendered or synthesized here.
+Categories are editable (label, brief and the extra system prompt used to steer
+the story) and are stored next to the user settings. Finished stories are saved
+as JSON in the stories folder so they can be played later; nothing is rendered
+or synthesized here.
 """
 from __future__ import annotations
 
@@ -18,43 +20,66 @@ import json
 import re
 import threading
 import time
-import urllib.error
-import urllib.request
 import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-CATEGORIES: Dict[str, Dict[str, str]] = {
-    "terror": {
+try:
+    from .ai import chat_json, get_json
+except ImportError:  # PyInstaller / direct script mode
+    from core.logic.ai import chat_json, get_json
+
+DEFAULT_CATEGORIES: List[Dict[str, str]] = [
+    {
+        "id": "terror",
         "label": "Terror",
         "brief": (
             "Historia de terror en primera persona, con tensión creciente, detalles "
             "sensoriales y un final inquietante. Sin gore explícito."
         ),
+        "prompt": (
+            "Narrá en primera persona y dosificá la información: el miedo crece con lo "
+            "que no se muestra. Cerrá con una imagen inquietante, sin explicarla del todo."
+        ),
     },
-    "reddit": {
+    {
+        "id": "reddit",
         "label": "Historias de Reddit",
         "brief": (
             "Relato en primera persona con formato de Reddit (r/HistoriasDeReddit), "
             "confesional y honesto, con un giro final del estilo «¿y si el culpable soy yo?»."
         ),
+        "prompt": (
+            "Escribí como quien confiesa algo en un foro: directo, con detalles de la vida "
+            "cotidiana y un giro final que reordene todo lo anterior."
+        ),
     },
-    "misterio": {
+    {
+        "id": "misterio",
         "label": "Misterio / policial",
         "brief": (
             "Misterio con pistas sembradas desde el principio y una revelación final "
             "que cierra todos los cabos."
         ),
+        "prompt": (
+            "Plantá pistas concretas y verificables en las primeras escenas y resolvé con "
+            "una revelación que explique cada una, sin trampas ni datos nuevos al final."
+        ),
     },
-    "leyenda": {
+    {
+        "id": "leyenda",
         "label": "Leyenda urbana",
         "brief": (
             "Leyenda urbana contada como si fuera real, con un testigo y un detalle "
             "imposible de explicar."
         ),
+        "prompt": (
+            "Contala como un testimonio real y verificable, con un testigo identificable y "
+            "un único detalle que no cierra con ninguna explicación lógica."
+        ),
     },
-}
+]
 
 DEFAULT_SCENES = 4
 MAX_SCENES = 8
@@ -73,24 +98,6 @@ FAST_MODELS = (
 def _slug(text: str, limit: int = 36) -> str:
     clean = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")
     return clean[:limit] or "historia"
-
-
-def _loads(raw: str) -> Dict[str, Any]:
-    """Parse the model answer, tolerating ```json fences and stray prose."""
-    text = str(raw or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
-        text = re.sub(r"\n?```$", "", text).strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
-        raise RuntimeError("El modelo no devolvió un objeto JSON.")
-    try:
-        data = json.loads(text[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"El modelo devolvió un JSON roto: {exc}") from exc
-    if not isinstance(data, dict):
-        raise RuntimeError("El modelo no devolvió un objeto JSON.")
-    return data
 
 
 def _text(value: Any, limit: int = 600) -> str:
@@ -126,18 +133,43 @@ def _cast_block(participants: List[Dict[str, str]]) -> str:
     return "\n".join(rows)
 
 
-def _names(participants: List[Dict[str, str]]) -> str:
-    return ", ".join(item["name"] for item in participants)
+def _normalize_categories(raw: Any) -> List[Dict[str, str]]:
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        label = _text(item.get("label"), 60)
+        if not label:
+            continue
+        key = re.sub(r"[^a-z0-9]+", "-", str(item.get("id") or label).lower()).strip("-")
+        key = (key[:40] or "categoria")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(
+            {
+                "id": key,
+                "label": label,
+                "brief": _text(item.get("brief"), 400),
+                "prompt": _text(item.get("prompt"), 700),
+            }
+        )
+    return out or [dict(item) for item in DEFAULT_CATEGORIES]
 
 
 class StoryService:
     """Runs the agent pipeline in a thread and stores the finished stories."""
 
-    def __init__(self, stories_dir: Path, ai: Any) -> None:
+    def __init__(
+        self, stories_dir: Path, ai: Any, categories_path: Optional[Path] = None
+    ) -> None:
         self.dir = Path(stories_dir)
         self.ai = ai
+        self.categories_path = Path(categories_path) if categories_path else None
         self._lock = threading.Lock()
         self._state: Dict[str, Any] = self._empty_state()
+        self._categories = self._load_categories()
 
     @staticmethod
     def _empty_state() -> Dict[str, Any]:
@@ -146,34 +178,72 @@ class StoryService:
             "step": "",
             "label": "",
             "percent": 0,
-            "title": "",
             "story_id": None,
             "error": None,
             "log": [],
-            "started": 0.0,
-            "updated": 0.0,
         }
 
-    # ------------------------------------------------------------------ status
+    # ----------------------------------------------------------------- status
     def status(self) -> Dict[str, Any]:
         with self._lock:
             state = {**self._state, "log": list(self._state["log"])}
-        state["categories"] = [
-            {"id": key, **meta} for key, meta in CATEGORIES.items()
-        ]
+        installed = self.installed_models()
+        state["categories"] = self.categories()
         state["dir"] = str(self.dir)
         state["count"] = len(self.list())
-        installed = self.installed_models()
         state["models"] = installed
         state["model"] = self.default_model(installed)
         return state
 
-    # ------------------------------------------------------------------ models
+    # ------------------------------------------------------------- categories
+    def _load_categories(self) -> Dict[str, Dict[str, str]]:
+        raw: Any = None
+        if self.categories_path and self.categories_path.exists():
+            try:
+                raw = json.loads(self.categories_path.read_text(encoding="utf-8"))
+            except Exception:
+                raw = None
+        return {
+            item["id"]: {
+                "label": item["label"],
+                "brief": item["brief"],
+                "prompt": item["prompt"],
+            }
+            for item in _normalize_categories(raw)
+        }
+
+    def categories(self) -> List[Dict[str, str]]:
+        return [{"id": key, **meta} for key, meta in self._categories.items()]
+
+    def category(self, key: str) -> Dict[str, str]:
+        meta = self._categories.get(key) or next(iter(self._categories.values()))
+        return {"id": key, **meta}
+
+    def save_categories(self, raw: Any) -> List[Dict[str, str]]:
+        items = _normalize_categories(raw)
+        self._categories = {
+            item["id"]: {
+                "label": item["label"],
+                "brief": item["brief"],
+                "prompt": item["prompt"],
+            }
+            for item in items
+        }
+        if self.categories_path:
+            self.categories_path.parent.mkdir(parents=True, exist_ok=True)
+            self.categories_path.write_text(
+                json.dumps(self.categories(), ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        return self.categories()
+
+    # ----------------------------------------------------------------- models
+    def base_url(self) -> str:
+        return str(self.ai.settings.get("base_url") or "http://127.0.0.1:11434").rstrip("/")
+
     def installed_models(self) -> List[str]:
-        url = self._cfg()["base_url"] + "/api/tags"
         try:
-            with urllib.request.urlopen(url, timeout=4) as response:
-                data = json.loads(response.read().decode("utf-8"))
+            data = get_json(self.base_url() + "/api/tags", 4.0)
         except Exception:
             return []
         names = {
@@ -196,24 +266,21 @@ class StoryService:
 
     def _log(self, agent: str, text: str, percent: Optional[int] = None) -> None:
         with self._lock:
-            self._state["log"].append(
-                {"at": time.time(), "agent": agent, "text": text}
-            )
-            self._state["log"] = self._state["log"][-40:]
+            log = (self._state["log"] + [{"at": time.time(), "agent": agent, "text": text}])[-40:]
+            self._state["log"] = log
             self._state["step"] = agent
             self._state["label"] = text
             if percent is not None:
                 self._state["percent"] = max(0, min(99, int(percent)))
-            self._state["updated"] = time.time()
 
-    # ---------------------------------------------------------------- requests
+    # --------------------------------------------------------------- requests
     def _request(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         description = _text(payload.get("description"), 1200)
         prompt = _text(payload.get("prompt"), 1200)
         if not description and not prompt:
             raise ValueError("Escribí una descripción o un prompt inicial.")
-        category = str(payload.get("category") or "terror").strip().lower()
-        if category not in CATEGORIES:
+        category = str(payload.get("category") or "").strip().lower()
+        if category not in self._categories:
             raise ValueError("Categoría desconocida.")
         participants = _participants(payload.get("participants"))
         if not participants:
@@ -224,14 +291,13 @@ class StoryService:
             scenes = int(payload.get("scenes") or DEFAULT_SCENES)
         except (TypeError, ValueError):
             scenes = DEFAULT_SCENES
-        scenes = max(1, min(MAX_SCENES, scenes))
         return {
             "title": _text(payload.get("title"), 120),
             "description": description,
             "prompt": prompt,
             "category": category,
             "participants": participants,
-            "scenes": scenes,
+            "scenes": max(1, min(MAX_SCENES, scenes)),
             "model": _text(payload.get("model"), 120),
         }
 
@@ -240,95 +306,25 @@ class StoryService:
         with self._lock:
             if self._state["running"]:
                 raise RuntimeError("Ya hay una historia generándose. Esperá a que termine.")
-            self._state = {
-                **self._empty_state(),
-                "running": True,
-                "title": request["title"] or request["description"][:60],
-                "started": time.time(),
-                "updated": time.time(),
-            }
+            self._state = {**self._empty_state(), "running": True}
         threading.Thread(target=self._run, args=(request,), daemon=True).start()
         return self.status()
 
-    # ------------------------------------------------------------------- model
-    def _cfg(self, model: str = "") -> Dict[str, Any]:
-        base = str(self.ai.settings.get("base_url") or "http://127.0.0.1:11434")
-        return {
-            "base_url": base.rstrip("/"),
-            "model": model or str(self.ai.settings.get("model") or ""),
-            "temperature": 0.85,
-            "max_tokens": 1600,
-            "timeout": 600.0,
-        }
-
-    @staticmethod
-    def _post(url: str, payload: Dict[str, Any], timeout: float) -> Dict[str, Any]:
-        for attempt in (1, 2):
-            request = urllib.request.Request(
-                url,
-                data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            try:
-                with urllib.request.urlopen(request, timeout=timeout) as response:
-                    return json.loads(response.read().decode("utf-8"))
-            except urllib.error.HTTPError as exc:
-                detail = ""
-                try:
-                    body = json.loads(exc.read().decode("utf-8"))
-                    detail = str(body.get("error") or "")
-                except Exception:
-                    detail = ""
-                # Modelos sin soporte de razonamiento rechazan `think`.
-                if attempt == 1 and "think" in payload and "think" in detail.lower():
-                    payload.pop("think", None)
-                    continue
-                raise RuntimeError(
-                    f"Ollama respondió {exc.code}: {detail or exc.reason}"
-                ) from exc
-            except urllib.error.URLError as exc:
-                raise RuntimeError(f"No se pudo conectar con Ollama: {exc.reason}") from exc
-        raise RuntimeError("Ollama no respondió.")
-
-    def _chat_json(
-        self,
-        system: str,
-        user: str,
-        cfg: Dict[str, Any],
-        max_tokens: Optional[int] = None,
-        temperature: Optional[float] = None,
-    ) -> Dict[str, Any]:
-        payload = {
-            "model": cfg["model"],
-            "stream": False,
-            "format": "json",
-            "think": False,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "options": {
-                "temperature": cfg["temperature"] if temperature is None else temperature,
-                "num_predict": max_tokens or cfg["max_tokens"],
-            },
-        }
-        raw = self._post(cfg["base_url"] + "/api/chat", payload, cfg["timeout"])
-        message = raw.get("message") or {}
-        content = message.get("content") if isinstance(message, dict) else ""
-        return _loads(str(content or ""))
-
-    # ----------------------------------------------------------------- pipeline
+    # --------------------------------------------------------------- pipeline
     def _outline(
-        self, request: Dict[str, Any], cfg: Dict[str, Any], strict: bool = False
+        self,
+        request: Dict[str, Any],
+        base: str,
+        model: str,
+        strict: bool = False,
     ) -> Dict[str, Any]:
-        category = CATEGORIES[request["category"]]
+        category = self.category(request["category"])
         system = (
             "Sos el arquitecto de historias de un canal de narración en español. "
-            "Devolvés únicamente el JSON pedido, sin explicaciones ni markdown."
+            "Devolvés únicamente el JSON pedido, sin explicaciones ni markdown.\n"
+            f"Categoría: {category['label']}. {category['brief']} {category['prompt']}"
         )
         user = (
-            f"Categoría: {category['label']}. {category['brief']}\n\n"
             f"Descripción del autor: {request['description'] or '(sin descripción)'}\n"
             f"Prompt inicial: {request['prompt'] or '(sin prompt)'}\n\n"
             "Participantes disponibles (usá estos nombres exactos):\n"
@@ -349,7 +345,7 @@ class StoryService:
             '"personajes": [{"nombre": "string", "rol": "protagonista|antagonista|secundario", "descripcion": "string"}], '
             '"escenas": [{"numero": 1, "titulo": "string", "objetivo": "string"}]}'
         )
-        data = self._chat_json(system, user, cfg, max_tokens=1000)
+        data = chat_json(base, model, system, user, max_tokens=1000, temperature=0.85)
         scenes = [item for item in (data.get("escenas") or []) if isinstance(item, dict)]
         if not scenes:
             raise RuntimeError("El arquitecto no devolvió escenas.")
@@ -366,13 +362,16 @@ class StoryService:
         request: Dict[str, Any],
         outline: Dict[str, Any],
         scene: Dict[str, Any],
-        cfg: Dict[str, Any],
+        base: str,
+        model: str,
         problems: Optional[List[str]] = None,
         previous: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        category = self.category(request["category"])
         system = (
             "Sos el guionista de un canal de narración en español rioplatense. "
-            "Escribís prosa para ser leída en voz alta y devolvés sólo el JSON pedido."
+            "Escribís prosa para ser leída en voz alta y devolvés sólo el JSON pedido.\n"
+            f"Categoría: {category['label']}. {category['brief']} {category['prompt']}"
         )
         revision = ""
         if problems:
@@ -381,10 +380,10 @@ class StoryService:
                 + "\n".join(f"- {item}" for item in problems[:8])
                 + "\n"
             )
-            if previous and previous.get("lineas"):
+            if previous and previous.get("lines"):
                 revision += (
                     "\nVersión anterior de la escena:\n"
-                    + json.dumps(previous.get("lineas"), ensure_ascii=False)[:2000]
+                    + json.dumps(previous.get("lines"), ensure_ascii=False)[:2000]
                     + "\n"
                 )
         user = (
@@ -400,7 +399,7 @@ class StoryService:
             "técnicas ni encabezados.\n"
             'Devolvé JSON: {"numero": 1, "lineas": [{"participante": "string", "texto": "string"}]}'
         )
-        data = self._chat_json(system, user, cfg, max_tokens=1400, temperature=0.8)
+        data = chat_json(base, model, system, user, max_tokens=1400, temperature=0.8)
         raw_lines = None
         for key in ("lineas", "lines", "diálogo", "dialogo", "intervenciones"):
             value = data.get(key)
@@ -443,7 +442,8 @@ class StoryService:
         request: Dict[str, Any],
         outline: Dict[str, Any],
         scene: Dict[str, Any],
-        cfg: Dict[str, Any],
+        base: str,
+        model: str,
     ) -> Dict[str, Any]:
         if kind == "narrativa":
             system = (
@@ -465,17 +465,18 @@ class StoryService:
                 "del personaje que habla, cambios de registro y personajes que saben "
                 "cosas que todavía no pueden saber."
             )
+        cast = ", ".join(item["name"] for item in request["participants"])
         user = (
             f"Premisa: {outline['premisa']}\n"
             f"Personajes: {json.dumps(outline['personajes'], ensure_ascii=False)[:1200]}\n"
-            f"Participantes: {_names(request['participants'])}\n\n"
+            f"Participantes: {cast}\n\n"
             f"Escena {scene['number']} «{scene['title']}»:\n"
             + "\n".join(f"{line['participant']}: {line['text']}" for line in scene["lines"])[:3500]
             + f"\n\n{focus}\n"
             'Devolvé JSON: {"ok": true, "problemas": ["string"]}. Si no hay problemas, '
             '"problemas" va vacío y "ok" es true.'
         )
-        data = self._chat_json(system, user, cfg, max_tokens=350, temperature=0.2)
+        data = chat_json(base, model, system, user, max_tokens=350, temperature=0.2)
         problems = [_text(item, 400) for item in (data.get("problemas") or []) if _text(item, 400)]
         return {
             "ok": bool(data.get("ok", not problems)) and not problems,
@@ -484,10 +485,11 @@ class StoryService:
 
     def _run(self, request: Dict[str, Any]) -> None:
         started = time.time()
-        cfg = self._cfg(request["model"] or self.default_model())
+        base = self.base_url()
+        model = request["model"] or self.default_model()
         story_id = None
         try:
-            if not cfg["model"]:
+            if not model:
                 raise RuntimeError("Elegí un modelo de Ollama para generar la historia.")
             total = max(1, 1 + request["scenes"] * 4)
             done = 0
@@ -498,13 +500,13 @@ class StoryService:
                 self._log(agent, text, int(done * 95 / total))
 
             self._log("arquitecto", "Armando premisa, personajes y escenas…", 2)
-            outline = self._outline(request, cfg)
+            outline = self._outline(request, base, model)
             if len(outline["escenas"]) < request["scenes"]:
                 self._log(
                     "arquitecto",
                     f"Devolvió {len(outline['escenas'])} de {request['scenes']} escenas; se pide de nuevo…",
                 )
-                retry = self._outline(request, cfg, strict=True)
+                retry = self._outline(request, base, model, strict=True)
                 if len(retry["escenas"]) > len(outline["escenas"]):
                     outline = retry
                 self._log("arquitecto", f"Quedaron {len(outline['escenas'])} escenas.")
@@ -516,50 +518,47 @@ class StoryService:
                 scene_ref = dict(raw_scene)
                 scene_ref.setdefault("numero", index)
                 self._log("guionista", f"Escribiendo la escena {index}…")
-                scene = self._scene_lines(request, outline, scene_ref, cfg)
+                scene = self._scene_lines(request, outline, scene_ref, base, model)
                 bump("guionista", f"Escena {index}: {len(scene['lines'])} líneas.")
 
-                narrative = self._review("narrativa", request, outline, scene, cfg)
+                narrative = self._review("narrativa", request, outline, scene, base, model)
+                characters = self._review("personajes", request, outline, scene, base, model)
                 bump(
                     "critico",
                     f"Escena {index}: {len(narrative['problems'])} problemas de narrativa.",
                 )
-                characters = self._review("personajes", request, outline, scene, cfg)
                 bump(
                     "personajes",
                     f"Escena {index}: {len(characters['problems'])} problemas de personajes.",
                 )
 
                 problems = narrative["problems"] + characters["problems"]
-                scene["review"] = {
+                review = {
                     "narrative": narrative["problems"],
                     "characters": characters["problems"],
                 }
-                if problems:
+                scene["review"] = review
+                if not problems:
+                    bump("editor", f"Escena {index} sin cambios.")
+                else:
                     self._log("editor", f"Corrigiendo la escena {index}…")
                     fixed = self._scene_lines(
-                        request, outline, scene_ref, cfg, problems=problems, previous=scene
+                        request, outline, scene_ref, base, model,
+                        problems=problems, previous=scene,
                     )
-                    review = {
-                        "narrative": narrative["problems"],
-                        "characters": characters["problems"],
-                        "edited": fixed.get("revised") is not False,
-                    }
+                    review["edited"] = fixed.get("revised") is not False
                     if review["edited"]:
                         fixed["review"] = review
                         scene = fixed
                         bump("editor", f"Escena {index} reescrita.")
                     else:
-                        scene["review"] = review
                         bump(
                             "editor",
                             f"Escena {index}: la corrección vino vacía, se mantiene la original.",
                         )
-                else:
-                    bump("editor", f"Escena {index} sin cambios.")
                 scenes.append(scene)
 
-            story = self._assemble(request, outline, title, scenes, cfg, started)
+            story = self._assemble(request, outline, title, scenes, model, started)
             path = self.save(story)
             story_id = story["id"]
             with self._lock:
@@ -571,7 +570,6 @@ class StoryService:
                         "label": f"Guardada en {path.name}",
                         "story_id": story_id,
                         "error": None,
-                        "updated": time.time(),
                     }
                 )
         except Exception as exc:
@@ -583,7 +581,6 @@ class StoryService:
                         "label": str(exc),
                         "error": str(exc),
                         "story_id": story_id,
-                        "updated": time.time(),
                     }
                 )
 
@@ -593,7 +590,7 @@ class StoryService:
         outline: Dict[str, Any],
         title: str,
         scenes: List[Dict[str, Any]],
-        cfg: Dict[str, Any],
+        model: str,
         started: float,
     ) -> Dict[str, Any]:
         voices = {item["name"]: item["voice"] for item in request["participants"]}
@@ -606,19 +603,19 @@ class StoryService:
                 lines_total += 1
                 words += len(line["text"].split())
         stamp = datetime.now()
-        story = {
+        return {
             "version": 1,
-            "id": "",
+            "id": f"{stamp.strftime('%Y%m%d-%H%M%S')}-{_slug(title)}",
             "title": title,
             "category": request["category"],
-            "category_label": CATEGORIES[request["category"]]["label"],
+            "category_label": self.category(request["category"])["label"],
             "description": request["description"],
             "prompt": request["prompt"],
             "premise": outline["premisa"],
             "characters": outline["personajes"],
             "participants": request["participants"],
             "scenes": scenes,
-            "model": cfg["model"],
+            "model": model,
             "created_at": stamp.isoformat(timespec="seconds"),
             "stats": {
                 "scenes": len(scenes),
@@ -627,12 +624,8 @@ class StoryService:
                 "seconds": round(time.time() - started, 1),
             },
         }
-        story["id"] = (
-            f"{stamp.strftime('%Y%m%d-%H%M%S')}-{_slug(title)}"
-        )
-        return story
 
-    # ------------------------------------------------------------------ storage
+    # ---------------------------------------------------------------- storage
     def _path(self, story_id: str) -> Path:
         if not re.fullmatch(r"[A-Za-z0-9._-]{1,90}", str(story_id or "")):
             raise ValueError("Identificador de historia inválido.")
@@ -666,8 +659,7 @@ class StoryService:
                 {
                     "id": data.get("id") or file.stem,
                     "title": data.get("title") or file.stem,
-                    "category_label": data.get("category_label")
-                    or CATEGORIES.get(str(data.get("category")), {}).get("label", ""),
+                    "category_label": data.get("category_label") or "",
                     "created_at": data.get("created_at") or "",
                     "scenes": stats.get("scenes") or len(data.get("scenes") or []),
                     "lines": stats.get("lines") or 0,

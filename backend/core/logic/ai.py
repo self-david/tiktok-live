@@ -121,6 +121,100 @@ def _ollama_version(binary: str) -> Optional[str]:
         return None
 
 
+def post_json(url: str, payload: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+    """POST a JSON payload to Ollama and decode the answer."""
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = str(json.loads(exc.read().decode("utf-8")).get("error") or "")
+        except Exception:
+            detail = ""
+        raise RuntimeError(
+            f"Ollama respondió {exc.code}: {detail or exc.reason}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(
+            f"No se pudo conectar con Ollama en {url}: {exc.reason}"
+        ) from exc
+
+
+def get_json(url: str, timeout: float) -> Dict[str, Any]:
+    """GET a JSON document from Ollama."""
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json"}, method="GET"
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f"Ollama respondió {exc.code}: {exc.reason}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Sin conexión con Ollama: {exc.reason}") from exc
+
+
+def json_object(raw: str) -> Dict[str, Any]:
+    """Parse a model answer, tolerating ```json fences and stray prose."""
+    text = str(raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
+        text = re.sub(r"\n?```$", "", text).strip()
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end <= start:
+        raise RuntimeError("El modelo no devolvió un objeto JSON.")
+    try:
+        data = json.loads(text[start : end + 1])
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"El modelo devolvió un JSON roto: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("El modelo no devolvió un objeto JSON.")
+    return data
+
+
+def chat_json(
+    base_url: str,
+    model: str,
+    system: str,
+    user: str,
+    *,
+    timeout: float = 600.0,
+    max_tokens: int = 900,
+    temperature: float = 0.7,
+) -> Dict[str, Any]:
+    """Ask Ollama for a JSON answer; retries without `think` if rejected."""
+    url = str(base_url).rstrip("/") + "/api/chat"
+    payload: Dict[str, Any] = {
+        "model": model,
+        "stream": False,
+        "format": "json",
+        # Los modelos con razonamiento gastarían los tokens en `thinking`.
+        "think": False,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+        "options": {"temperature": temperature, "num_predict": max_tokens},
+    }
+    try:
+        raw = post_json(url, payload, timeout)
+    except RuntimeError as exc:
+        if "think" not in str(exc).lower():
+            raise
+        payload.pop("think", None)
+        raw = post_json(url, payload, timeout)
+    message = raw.get("message") or {}
+    content = message.get("content") if isinstance(message, dict) else ""
+    return json_object(str(content or ""))
+
+
 def _same_model(left: str, right: str) -> bool:
     if left == right:
         return True
@@ -343,13 +437,13 @@ class AIService:
             },
         }
         try:
-            return self._post_json(url, payload, float(cfg["timeout"]))
+            return post_json(url, payload, float(cfg["timeout"]))
         except RuntimeError as exc:
             if "think" not in str(exc).lower():
                 raise
             # Modelos que no aceptan el parámetro: se repite sin él.
             payload.pop("think", None)
-            return self._post_json(url, payload, float(cfg["timeout"]))
+            return post_json(url, payload, float(cfg["timeout"]))
 
     async def test(self, raw_ai: Any = None, prompt: Optional[str] = None) -> str:
         cfg = normalize_ai(raw_ai if isinstance(raw_ai, dict) else self.settings)
@@ -379,7 +473,7 @@ class AIService:
         running = False
         error = None
         try:
-            tags = await asyncio.to_thread(self._get_json, base + "/api/tags", 3.0)
+            tags = await asyncio.to_thread(get_json, base + "/api/tags", 3.0)
             running = True
             for item in tags.get("models") or []:
                 name = str(item.get("name") or item.get("model") or "").strip()
@@ -509,41 +603,3 @@ class AIService:
             self._update_pull(running=False, status="listo", percent=100)
         except Exception as exc:
             self._update_pull(running=False, status="error", error=str(exc))
-
-    @staticmethod
-    def _post_json(url: str, payload: Dict[str, Any], timeout: float) -> Dict[str, Any]:
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Accept": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            detail = ""
-            try:
-                detail = str(json.loads(exc.read().decode("utf-8")).get("error") or "")
-            except Exception:
-                detail = ""
-            raise RuntimeError(
-                f"Ollama respondió {exc.code}: {detail or exc.reason}"
-            ) from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(
-                f"No se pudo conectar con Ollama en {url}: {exc.reason}"
-            ) from exc
-
-    @staticmethod
-    def _get_json(url: str, timeout: float) -> Dict[str, Any]:
-        request = urllib.request.Request(
-            url, headers={"Accept": "application/json"}, method="GET"
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as exc:
-            raise RuntimeError(f"Ollama respondió {exc.code}: {exc.reason}") from exc
-        except urllib.error.URLError as exc:
-            raise RuntimeError(f"Sin conexión con Ollama: {exc.reason}") from exc

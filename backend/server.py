@@ -78,7 +78,11 @@ processor = GiftProcessor(gift_map=gift_map, queue=queue, transport=transport)
 ai = AIService(transport=transport)
 tts = TTSService(models_dir=TTS_MODELS_DIR)
 ai.attach_tts(tts)
-stories = StoryService(stories_dir=STORIES_DIR, ai=ai)
+stories = StoryService(
+    stories_dir=STORIES_DIR,
+    ai=ai,
+    categories_path=CONFIG_DIR / "story-categories.json",
+)
 
 # Adapter registry (managed by bot.py / endpoints)
 active_adapter: Dict[str, Any] = {
@@ -263,6 +267,14 @@ def create_app() -> FastAPI:
     @app.get("/api/stories/status")
     async def stories_status() -> JSONResponse:
         return JSONResponse(stories.status())
+
+    @app.post("/api/stories/categories")
+    async def stories_save_categories(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            items = stories.save_categories(payload.get("categories"))
+            return JSONResponse({"ok": True, "categories": items})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
     @app.post("/api/stories/create")
     async def stories_create(payload: Dict[str, Any]) -> JSONResponse:

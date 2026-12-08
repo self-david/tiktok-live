@@ -32,7 +32,8 @@ HTTP:
 - `POST /api/tts/test` body `{ tts, text? }` → genera un WAV de prueba y devuelve su URL
 - `GET /api/tts/audio/<archivo>.wav` → audio sintetizado (se borra a los 10 minutos)
 - `GET /api/stories/status` → estado del creador: categorías, progreso, log de agentes y carpeta
-- `POST /api/stories/create` body `{ title?, description, prompt, category, scenes, participants: [{name, voice, role, personality}] }` → inicia la generación en segundo plano
+- `POST /api/stories/create` body `{ title?, description, prompt, category, scenes, model?, participants: [{name, voice, role, personality}] }` → inicia la generación en segundo plano
+- `POST /api/stories/categories` body `{ categories: [{id, label, brief, prompt}] }` → guarda las categorías (y su system prompt); devuelve la lista normalizada
 - `GET /api/stories` → historias guardadas (`{ ok, items: [{id, title, category_label, created_at, scenes, lines, words, file}] }`)
 - `GET /api/stories/<id>` → historia completa (JSON del archivo)
 - `DELETE /api/stories/<id>` → borra el archivo
@@ -91,6 +92,12 @@ Each story is written to `%APPDATA%/TikTokLiveDesktop/stories/<fecha>-<slug>.jso
 
 Every line carries its `voice`, so a later player can synthesize audio per
 participant without re-reading the story configuration.
+
+Categories are editable from the panel and live in
+`%APPDATA%/TikTokLiveDesktop/config/story-categories.json` as
+`[{ "id", "label", "brief", "prompt" }]`; `brief` is the consigna shown in the
+form and `prompt` is appended to the architect and writer system messages. When
+the file is missing the built-in defaults are used.
 
 The server sends permissive CORS headers because the desktop UI runs on
 `http://tauri.localhost` (or the Vite dev server) while the engine listens on
