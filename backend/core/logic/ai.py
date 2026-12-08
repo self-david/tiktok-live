@@ -40,18 +40,70 @@ def _no_window_flags() -> int:
 LOOPBACK_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)")
 
 
+def _registry_ollama() -> Optional[str]:
+    """Read the install folder from Add/Remove Programs, for non-standard paths."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    hives = (
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+        (
+            winreg.HKEY_LOCAL_MACHINE,
+            r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+    )
+    for hive, subkey in hives:
+        try:
+            root = winreg.OpenKey(hive, subkey)
+        except OSError:
+            continue
+        with root:
+            for index in range(winreg.QueryInfoKey(root)[0]):
+                try:
+                    entry = winreg.OpenKey(root, winreg.EnumKey(root, index))
+                except OSError:
+                    continue
+                with entry:
+                    try:
+                        display = str(winreg.QueryValueEx(entry, "DisplayName")[0])
+                        location = str(winreg.QueryValueEx(entry, "InstallLocation")[0])
+                    except OSError:
+                        continue
+                if "ollama" not in display.lower() or not location.strip():
+                    continue
+                candidate = Path(location.strip().strip('"')) / "ollama.exe"
+                if candidate.exists():
+                    return str(candidate)
+    return None
+
+
 def find_ollama() -> Optional[str]:
     """Locate the CLI even when PATH was set before Ollama was installed."""
     found = shutil.which("ollama")
     if found:
         return found
-    roots = (os.getenv("LOCALAPPDATA"), os.getenv("ProgramFiles"), os.getenv("ProgramFiles(x86)"))
+    roots = (
+        os.getenv("LOCALAPPDATA"),
+        os.getenv("APPDATA"),
+        os.getenv("ProgramFiles"),
+        os.getenv("ProgramFiles(x86)"),
+        os.getenv("ProgramW6432"),
+    )
+    relatives = (
+        ("Programs", "Ollama"),
+        ("Ollama",),
+        ("Programs", "Ollama", "bin"),
+    )
     for root in filter(None, roots):
-        for relative in (("Programs", "Ollama"), ("Ollama",)):
+        for relative in relatives:
             candidate = Path(root).joinpath(*relative, "ollama.exe")
             if candidate.exists():
                 return str(candidate)
-    return None
+    return _registry_ollama()
 
 
 def _ollama_version(binary: str) -> Optional[str]:

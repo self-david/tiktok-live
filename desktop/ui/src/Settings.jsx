@@ -95,15 +95,22 @@ export default function Settings({
   const aiRunning = Boolean(aiStatus?.running);
   const aiInstalled = Boolean(aiStatus?.installed);
   const aiRemote = Boolean(aiStatus?.remote);
-  const aiNeedsInstall = Boolean(aiStatus) && !aiInstalled && !aiRemote;
+  // Un motor viejo contesta 404 sin el campo `installed`: no se puede asegurar
+  // que Ollama falte, así que no se anuncia como "no instalado".
+  const aiStale =
+    Boolean(aiStatus) && typeof aiStatus.installed === "undefined";
+  const aiNeedsInstall =
+    Boolean(aiStatus) && !aiStale && !aiInstalled && !aiRemote;
   const aiTooltip = aiRunning
     ? "Conectado"
-    : aiInstalled
-      ? "Instalado, sin servicio"
-      : aiRemote
-        ? "Sin conexión"
-        : "No instalado";
-  const aiTone = aiRunning ? "ok" : aiInstalled ? "warn" : "bad";
+    : aiStale
+      ? "Motor desactualizado"
+      : aiInstalled
+        ? "Instalado, sin servicio"
+        : aiRemote
+          ? "Sin conexión"
+          : "No instalado";
+  const aiTone = aiRunning ? "ok" : aiInstalled || aiStale ? "warn" : "bad";
 
   const formatBytes = (value) => {
     const bytes = Number(value) || 0;
@@ -694,6 +701,21 @@ export default function Settings({
 
           {!aiStatus && aiError && (
             <div className="ai-warning ai-warning--bad">{aiError}</div>
+          )}
+
+          {aiStale && (
+            <>
+              <div className="ai-warning">
+                <strong>El motor que está corriendo es anterior a esta versión.</strong> No
+                informa el estado de Ollama, así que no podemos confirmar si está instalado.
+                Cerrá y volvé a abrir la app para que arranque el motor nuevo.
+              </div>
+              <div className="actions">
+                <button className="btn btn--ghost" onClick={() => loadAiStatus(ai.base_url)}>
+                  Reintentar
+                </button>
+              </div>
+            </>
           )}
 
           {aiNeedsInstall && (
