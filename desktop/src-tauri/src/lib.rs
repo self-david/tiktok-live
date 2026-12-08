@@ -197,6 +197,91 @@ fn engine_port(state: tauri::State<EnginePort>) -> u16 {
     *state.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+// Archivos que el motor necesita para arrancar. Si falta uno, la instalación
+// quedó a medias (pasa si el instalador se corta a mitad de la copia).
+const SIDECAR_CHECKS: &[&str] = &[
+    "_internal/base_library.zip",
+    "_internal/VCRUNTIME140.dll",
+    "_internal/sherpa_onnx/lib/onnxruntime.dll",
+];
+
+#[derive(serde::Serialize)]
+pub struct EngineHealth {
+    ok: bool,
+    path: String,
+    missing: Vec<String>,
+    error: Option<String>,
+}
+
+fn check_engine_health(app: &tauri::AppHandle) -> EngineHealth {
+    let path = match sidecar_path(app) {
+        Ok(path) => path,
+        Err(err) => {
+            return EngineHealth {
+                ok: false,
+                path: String::new(),
+                missing: Vec::new(),
+                error: Some(err),
+            }
+        }
+    };
+    let dir = path.parent().map(|parent| parent.to_path_buf());
+    let mut missing = Vec::new();
+    if let Some(dir) = dir {
+        for relative in SIDECAR_CHECKS {
+            if !dir.join(relative).exists() {
+                missing.push((*relative).to_string());
+            }
+        }
+    }
+    EngineHealth {
+        ok: missing.is_empty(),
+        path: path.display().to_string(),
+        missing,
+        error: None,
+    }
+}
+
+#[tauri::command]
+fn engine_health(app: tauri::AppHandle) -> EngineHealth {
+    check_engine_health(&app)
+}
+
+#[tauri::command]
+fn restart_engine(app: tauri::AppHandle) -> Result<u16, String> {
+    kill_sidecar(&app);
+    std::thread::sleep(Duration::from_millis(600));
+    let port = spawn_sidecar(&app)?;
+    *app
+        .state::<EnginePort>()
+        .0
+        .lock()
+        .map_err(|_| "port lock poisoned".to_string())? = port;
+    Ok(port)
+}
+
+// Abre la página del instalador: reinstalarlo repone el motor sin tocar ajustes.
+#[tauri::command]
+fn open_engine_download() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "start",
+                "",
+                "https://github.com/self-david/tiktok-live/releases/latest",
+            ])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .spawn()
+            .map_err(|err| format!("no se pudo abrir la descarga: {err}"))?;
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    Err("la reparación automática solo está en Windows".to_string())
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
@@ -204,7 +289,12 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .manage(Sidecar(Mutex::new(None)))
         .manage(EnginePort(Mutex::new(PREFERRED_PORT)))
-        .invoke_handler(tauri::generate_handler![engine_port])
+        .invoke_handler(tauri::generate_handler![
+            engine_port,
+            engine_health,
+            restart_engine,
+            open_engine_download
+        ])
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(

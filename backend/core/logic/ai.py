@@ -304,7 +304,21 @@ class AIService:
             {"role": "user", "content": user_prompt},
         ]
         result = await asyncio.to_thread(self._chat, messages, self.settings)
-        return self._extract_text(result)
+        text = self._extract_text(result)
+        if not text:
+            raise RuntimeError(self._empty_reason(result))
+        return text
+
+    @staticmethod
+    def _empty_reason(result: Dict[str, Any]) -> str:
+        message = result.get("message") or {}
+        thinking = message.get("thinking") if isinstance(message, dict) else ""
+        if str(thinking or "").strip():
+            return (
+                "El modelo gastó los tokens razonando y no dejó texto para el LIVE. "
+                "Subí el máximo de tokens o usá un modelo sin razonamiento."
+            )
+        return "Ollama respondió vacío. Probá otro modelo o revisá el prompt."
 
     @staticmethod
     def _extract_text(result: Dict[str, Any]) -> str:
@@ -320,12 +334,22 @@ class AIService:
             "model": cfg["model"],
             "messages": messages,
             "stream": False,
+            # Los modelos con razonamiento gastan los tokens en `thinking` y
+            # devuelven el texto vacío, así que se les pide la respuesta directa.
+            "think": False,
             "options": {
                 "temperature": cfg["temperature"],
                 "num_predict": cfg["max_tokens"],
             },
         }
-        return self._post_json(url, payload, float(cfg["timeout"]))
+        try:
+            return self._post_json(url, payload, float(cfg["timeout"]))
+        except RuntimeError as exc:
+            if "think" not in str(exc).lower():
+                raise
+            # Modelos que no aceptan el parámetro: se repite sin él.
+            payload.pop("think", None)
+            return self._post_json(url, payload, float(cfg["timeout"]))
 
     async def test(self, raw_ai: Any = None, prompt: Optional[str] = None) -> str:
         cfg = normalize_ai(raw_ai if isinstance(raw_ai, dict) else self.settings)
@@ -340,7 +364,7 @@ class AIService:
         result = await asyncio.to_thread(self._chat, messages, cfg)
         text = self._extract_text(result)
         if not text:
-            raise RuntimeError("Ollama respondió vacío. Probá otro modelo o revisá el prompt.")
+            raise RuntimeError(self._empty_reason(result))
         return text
 
     async def ollama_status(self, base_url: Optional[str] = None) -> Dict[str, Any]:

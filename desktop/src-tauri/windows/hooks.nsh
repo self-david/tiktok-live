@@ -8,8 +8,9 @@
   nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM TikTokLiveDesktop.exe'
   Pop $0
   Sleep 1200
-  RMDir /r "$INSTDIR\tiktok-sidecar"
-  RMDir /r "$INSTDIR\resources\tiktok-sidecar"
+  ; No se borra el motor viejo: los archivos nuevos se copian encima y, si la
+  ; copia falla a mitad, el que estaba funcionando sigue completo en disco.
+  ; Una copia anterior incompleta se repara igual, porque se pisan sus archivos.
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
