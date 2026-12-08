@@ -62,6 +62,7 @@ MODELS: Dict[str, Dict[str, Any]] = {
             "vector_estimator.int8.onnx",
             "vocoder.int8.onnx",
             "tts.json",
+            "unicode_indexer.bin",
             "voice.bin",
         ),
         "speakers": {f"F{i + 1}": i for i in range(5)}
