@@ -247,6 +247,25 @@ function showAlert(user, label) {
   }, duration * 1000);
 }
 
+// --------------------------------------------------------------- AI caption
+const aiCaption = document.getElementById("ai-caption");
+let aiCaptionTimer = null;
+
+function showAiCaption(text, nickname) {
+  if (!aiCaption || !text) return;
+  aiCaption.textContent = "";
+  const label = document.createElement("strong");
+  label.textContent = nickname ? `IA · @${nickname}` : "IA · co-host";
+  const body = document.createElement("span");
+  body.textContent = text;
+  aiCaption.append(label, body);
+  aiCaption.classList.add("ai-caption--show");
+  clearTimeout(aiCaptionTimer);
+  aiCaptionTimer = setTimeout(() => {
+    aiCaption.classList.remove("ai-caption--show");
+  }, 9000);
+}
+
 // --------------------------------------------------------------- websocket
 const dotEl = document.getElementById("status-dot");
 const textEl = document.getElementById("status-text");
@@ -300,6 +319,10 @@ function connect() {
         ? `${action.data.gift} · ${action.name}`
         : action.name;
       showAlert(action.user, label);
+    } else if (message.type === "ai") {
+      const ai = message.ai || {};
+      game?.onAI?.(ai.text || "");
+      showAiCaption(ai.text || "", ai.user?.nickname);
     } else if (message.type === "settings") {
       settings = message.settings || settings;
     }

@@ -1,0 +1,450 @@
+"""Local Ollama integration: status, model pulls and LIVE replies.
+
+The service is deliberately local-only. It talks to the Ollama HTTP API on
+127.0.0.1 (configurable) and never sends the stream data to a cloud provider.
+Generation happens on a single background worker with a queue and a cooldown so
+a busy chat cannot spawn hundreds of simultaneous requests.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+import webbrowser
+from collections import deque
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+try:
+    from .settings import DEFAULT_AI, normalize_ai
+except ImportError:  # PyInstaller / direct script mode
+    from core.logic.settings import DEFAULT_AI, normalize_ai
+
+
+OLLAMA_INSTALL_URL = "https://ollama.com/download"
+
+
+def _no_window_flags() -> int:
+    if os.name == "nt":
+        return getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    return 0
+
+
+def find_ollama() -> Optional[str]:
+    """Locate the CLI even when the Windows installer did not add it to PATH."""
+    found = shutil.which("ollama")
+    if found:
+        return found
+    candidates = []
+    local_app_data = os.getenv("LOCALAPPDATA")
+    if local_app_data:
+        candidates.append(Path(local_app_data) / "Programs" / "Ollama" / "ollama.exe")
+    program_files = os.getenv("ProgramFiles")
+    if program_files:
+        candidates.append(Path(program_files) / "Ollama" / "ollama.exe")
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return None
+
+
+def _ollama_version(binary: str) -> Optional[str]:
+    try:
+        result = subprocess.run(
+            [binary, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            creationflags=_no_window_flags(),
+        )
+        output = (result.stdout or result.stderr or "").strip()
+        return output.splitlines()[0].strip() if output else None
+    except Exception:
+        return None
+
+
+def _same_model(left: str, right: str) -> bool:
+    if left == right:
+        return True
+    if ":" not in left and right.split(":", 1)[0] == left:
+        return True
+    if ":" not in right and left.split(":", 1)[0] == right:
+        return True
+    return False
+
+
+class AIService:
+    def __init__(self, transport) -> None:
+        self.transport = transport
+        self.settings: Dict[str, Any] = normalize_ai({})
+        self.queue: Optional[asyncio.Queue] = None
+        self.task: Optional[asyncio.Task] = None
+        self.recent: deque = deque(maxlen=6)
+        self.last_text = ""
+        self.last_error: Optional[str] = None
+        self.last_at = 0.0
+        self._pull_lock = threading.Lock()
+        self._pull: Dict[str, Any] = self._empty_pull()
+        self._pull_thread: Optional[threading.Thread] = None
+
+    @staticmethod
+    def _empty_pull() -> Dict[str, Any]:
+        return {
+            "running": False,
+            "model": "",
+            "status": "idle",
+            "completed": 0,
+            "total": 0,
+            "percent": 0,
+            "error": None,
+            "started": 0.0,
+            "updated": 0.0,
+        }
+
+    def update_settings(self, raw: Any) -> None:
+        self.settings = normalize_ai(raw)
+
+    async def start(self) -> None:
+        if self.task is not None and not self.task.done():
+            return
+        if self.queue is None:
+            self.queue = asyncio.Queue(maxsize=12)
+        self.task = asyncio.create_task(self._worker())
+
+    async def stop(self) -> None:
+        if self.task is None:
+            return
+        self.task.cancel()
+        try:
+            await self.task
+        except asyncio.CancelledError:
+            pass
+        self.task = None
+
+    async def handle(self, event: Any) -> None:
+        if not self.settings.get("enabled") or self.queue is None:
+            return
+        kind = str(getattr(event, "kind", ""))
+        if kind not in self.settings.get("respond_to", []):
+            return
+
+        user = getattr(event, "user", None)
+        nickname = str(getattr(user, "nickname", "") or getattr(user, "id", "") or "alguien")
+        user_id = str(getattr(user, "id", "") or nickname)
+        avatar = getattr(user, "avatar", None)
+        data = getattr(event, "data", {}) or {}
+        text = str(data.get("text") or "").strip()
+        gift = str(data.get("gift") or "").strip()
+        count = int(data.get("count") or 1)
+
+        if kind == "comment" and not text:
+            return
+        if kind == "gift" and not gift:
+            return
+
+        if kind == "comment":
+            self.recent.append(f"@{nickname}: {text[:180]}")
+        elif kind == "join":
+            self.recent.append(f"@{nickname} entró al LIVE")
+        elif kind == "gift":
+            self.recent.append(f"@{nickname} envió {gift} x{count}")
+
+        item = {
+            "kind": kind,
+            "user": {"id": user_id, "nickname": nickname, "avatar": avatar},
+            "text": text,
+            "gift": gift,
+            "count": count,
+            "ts": float(getattr(event, "ts", time.time()) or time.time()),
+        }
+        try:
+            if self.queue.full():
+                try:
+                    self.queue.get_nowait()
+                    self.queue.task_done()
+                except asyncio.QueueEmpty:
+                    pass
+            self.queue.put_nowait(item)
+        except asyncio.QueueFull:
+            pass
+
+    async def _worker(self) -> None:
+        assert self.queue is not None
+        while True:
+            item = await self.queue.get()
+            try:
+                if not self.settings.get("enabled"):
+                    continue
+                if time.time() - item["ts"] > 25:
+                    continue
+                cooldown = float(self.settings.get("cooldown") or 0)
+                if cooldown > 0:
+                    wait = cooldown - (time.time() - self.last_at)
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                text = await self._generate(item)
+                if not text:
+                    continue
+                self.last_text = text
+                self.last_at = time.time()
+                self.last_error = None
+                await self.transport.broadcast(
+                    {
+                        "type": "ai",
+                        "ai": {
+                            "kind": "ai",
+                            "text": text,
+                            "user": item["user"],
+                            "event": item["kind"],
+                            "model": self.settings.get("model"),
+                            "ts": time.time(),
+                        },
+                    }
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                self.last_error = str(exc)
+                self.last_at = time.time()
+                print(f"[ai] generation error: {exc}")
+            finally:
+                self.queue.task_done()
+
+    def _event_line(self, item: Dict[str, Any]) -> str:
+        nickname = item["user"].get("nickname") or "alguien"
+        if item["kind"] == "comment":
+            return f'Comentario de @{nickname}: "{item["text"][:400]}"'
+        if item["kind"] == "join":
+            return f"@{nickname} acaba de entrar al LIVE."
+        if item["kind"] == "gift":
+            return f"@{nickname} envió el regalo {item['gift']} x{item['count']}."
+        return f"Evento {item['kind']} de @{nickname}."
+
+    async def _generate(self, item: Dict[str, Any]) -> str:
+        context = "\n".join(list(self.recent)[-5:])
+        event_line = self._event_line(item)
+        user_prompt = (
+            f"Contexto reciente del chat:\n{context or '(sin contexto)'}\n\n"
+            f"Evento actual: {event_line}\n\n"
+            "Respondé ahora como el co-host del stream. Sé breve, natural y no repitas "
+            "el comentario textualmente."
+        )
+        messages = [
+            {"role": "system", "content": self.settings["system_prompt"]},
+            {"role": "user", "content": user_prompt},
+        ]
+        result = await asyncio.to_thread(self._chat, messages, self.settings)
+        return self._extract_text(result)
+
+    @staticmethod
+    def _extract_text(result: Dict[str, Any]) -> str:
+        message = result.get("message") or {}
+        text = message.get("content") if isinstance(message, dict) else ""
+        if not text:
+            text = result.get("response") or ""
+        return str(text).strip()
+
+    def _chat(self, messages, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        url = str(cfg["base_url"]).rstrip("/") + "/api/chat"
+        payload = {
+            "model": cfg["model"],
+            "messages": messages,
+            "stream": False,
+            "options": {
+                "temperature": cfg["temperature"],
+                "num_predict": cfg["max_tokens"],
+            },
+        }
+        return self._post_json(url, payload, float(cfg["timeout"]))
+
+    async def test(self, raw_ai: Any = None, prompt: Optional[str] = None) -> str:
+        cfg = normalize_ai(raw_ai if isinstance(raw_ai, dict) else self.settings)
+        sample = prompt or (
+            'Comentario de @test: "¡Hola! ¿Qué se cocina hoy?"\n'
+            "Respondé como el co-host, en una o dos frases."
+        )
+        messages = [
+            {"role": "system", "content": cfg["system_prompt"]},
+            {"role": "user", "content": sample},
+        ]
+        result = await asyncio.to_thread(self._chat, messages, cfg)
+        text = self._extract_text(result)
+        if not text:
+            raise RuntimeError("Ollama respondió vacío. Probá otro modelo o revisá el prompt.")
+        return text
+
+    async def ollama_status(self, base_url: Optional[str] = None) -> Dict[str, Any]:
+        cfg = normalize_ai(
+            {**self.settings, "base_url": base_url or self.settings.get("base_url")}
+        )
+        base = str(cfg["base_url"]).rstrip("/")
+        binary = find_ollama()
+        version = await asyncio.to_thread(_ollama_version, binary) if binary else None
+        models = []
+        running = False
+        error = None
+        try:
+            tags = await asyncio.to_thread(self._get_json, base + "/api/tags", 3.0)
+            running = True
+            for item in tags.get("models") or []:
+                name = str(item.get("name") or item.get("model") or "").strip()
+                if name and name not in models:
+                    models.append(name)
+            models.sort()
+        except Exception as exc:
+            error = str(exc)
+
+        installed = bool(binary) or running
+        model = str(cfg["model"])
+        model_present = any(_same_model(name, model) for name in models)
+        if not running:
+            if installed:
+                error = (
+                    f"Ollama está instalado pero no responde en {base}. "
+                    "Abrí Ollama (o ejecutá `ollama serve`) y reintentá."
+                )
+            else:
+                error = "Ollama no está instalado en este equipo. Descargalo para usar la IA local."
+        elif not model_present:
+            error = f"El modelo {model} no está descargado. Podés descargarlo desde acá."
+
+        return {
+            "installed": installed,
+            "running": running,
+            "binary": binary,
+            "version": version,
+            "base_url": base,
+            "models": models,
+            "model": model,
+            "model_present": model_present,
+            "error": error,
+            "install_url": OLLAMA_INSTALL_URL,
+            "pull": self.pull_status(),
+        }
+
+    def status(self) -> Dict[str, Any]:
+        return {
+            "enabled": bool(self.settings.get("enabled")),
+            "model": self.settings.get("model"),
+            "respond_to": list(self.settings.get("respond_to") or []),
+            "last_text": self.last_text,
+            "last_error": self.last_error,
+            "last_at": self.last_at,
+            "queue": self.queue.qsize() if self.queue is not None else 0,
+            "pull": self.pull_status(),
+        }
+
+    def open_install_page(self) -> None:
+        webbrowser.open(OLLAMA_INSTALL_URL)
+
+    def pull_status(self) -> Dict[str, Any]:
+        with self._pull_lock:
+            return dict(self._pull)
+
+    def start_pull(self, model: str) -> Dict[str, Any]:
+        clean = str(model or "").strip()
+        if not clean:
+            raise ValueError("Falta el nombre del modelo")
+        with self._pull_lock:
+            if self._pull.get("running"):
+                return dict(self._pull)
+            self._pull = {
+                "running": True,
+                "model": clean,
+                "status": "starting",
+                "completed": 0,
+                "total": 0,
+                "percent": 0,
+                "error": None,
+                "started": time.time(),
+                "updated": time.time(),
+            }
+            base = str(self.settings["base_url"]).rstrip("/")
+            self._pull_thread = threading.Thread(
+                target=self._pull_worker, args=(clean, base), daemon=True
+            )
+            self._pull_thread.start()
+            return dict(self._pull)
+
+    def _update_pull(self, **changes: Any) -> None:
+        with self._pull_lock:
+            self._pull.update(changes)
+            self._pull["updated"] = time.time()
+
+    def _pull_worker(self, model: str, base: str) -> None:
+        try:
+            request = urllib.request.Request(
+                base + "/api/pull",
+                data=json.dumps({"model": model, "stream": True}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=600) as response:
+                for raw_line in response:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line:
+                        continue
+                    try:
+                        data = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    total = int(data.get("total") or 0)
+                    completed = int(data.get("completed") or 0)
+                    percent = int(completed * 100 / total) if total else 0
+                    status = str(data.get("status") or "descargando")
+                    self._update_pull(
+                        status=status,
+                        completed=completed,
+                        total=total,
+                        percent=max(0, min(100, percent)),
+                    )
+                    if status == "success":
+                        self._update_pull(running=False, percent=100, status="listo")
+                        return
+            self._update_pull(running=False, status="listo", percent=100)
+        except Exception as exc:
+            self._update_pull(running=False, status="error", error=str(exc))
+
+    @staticmethod
+    def _post_json(url: str, payload: Dict[str, Any], timeout: float) -> Dict[str, Any]:
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = str(json.loads(exc.read().decode("utf-8")).get("error") or "")
+            except Exception:
+                detail = ""
+            raise RuntimeError(
+                f"Ollama respondió {exc.code}: {detail or exc.reason}"
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(
+                f"No se pudo conectar con Ollama en {url}: {exc.reason}"
+            ) from exc
+
+    @staticmethod
+    def _get_json(url: str, timeout: float) -> Dict[str, Any]:
+        request = urllib.request.Request(
+            url, headers={"Accept": "application/json"}, method="GET"
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            raise RuntimeError(f"Ollama respondió {exc.code}: {exc.reason}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Sin conexión con Ollama: {exc.reason}") from exc

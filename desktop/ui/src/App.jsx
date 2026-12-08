@@ -19,6 +19,18 @@ const DEFAULT_SETTINGS = {
     action: { sound: "coin", volume: 0.9 },
   },
   animations: { enabled: true, style: "confetti", duration: 1.8, intensity: 0.8 },
+  ai: {
+    enabled: false,
+    base_url: "http://127.0.0.1:11434",
+    model: "nemotron-3.5-bolt:e4b",
+    system_prompt:
+      "Sos el co-host conversacional de un LIVE de TikTok. Respondé en español rioplatense, en 1 o 2 frases cortas, con humor y sin markdown. Leé el comentario o evento y contestá como si estuvieras en el stream. No inventes datos personales ni prometas cosas que no podés cumplir.",
+    temperature: 0.7,
+    max_tokens: 120,
+    cooldown: 5,
+    timeout: 60,
+    respond_to: ["comment", "join", "gift"],
+  },
 };
 
 const GAMES = [
@@ -38,6 +50,7 @@ const KIND_LABEL = {
   follow: "Follow",
   share: "Compartido",
   action: "Acción",
+  ai: "IA",
   system: "Sistema",
 };
 
@@ -328,6 +341,9 @@ export default function App() {
             "action",
             `${action.name || "acción"} · ${action.user?.nickname || "?"}`
           );
+        } else if (payload.type === "ai") {
+          const response = payload.ai || {};
+          if (response.text) pushFeed("ai", response.text);
         }
       };
     };
@@ -711,6 +727,7 @@ export default function App() {
                 <option value="like">Likes</option>
                 <option value="follow">Follows</option>
                 <option value="action">Acciones</option>
+                <option value="ai">IA</option>
               </select>
               <button
                 className="btn btn--ghost btn--sm"

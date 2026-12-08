@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { ANIMATION_OPTIONS, SOUND_OPTIONS, playSound } from "./sounds";
 
 const SECTIONS = [
@@ -7,6 +7,7 @@ const SECTIONS = [
   { id: "animaciones", label: "Animaciones" },
   { id: "sonidos", label: "Sonidos" },
   { id: "audio", label: "Audio" },
+  { id: "ia", label: "Ollama / IA" },
   { id: "general", label: "General" },
 ];
 
@@ -59,6 +60,12 @@ export default function Settings({
   updateProgress,
 }) {
   const [section, setSection] = useState("conexion");
+  const [aiStatus, setAiStatus] = useState(null);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiError, setAiError] = useState("");
+  const [aiTest, setAiTest] = useState("");
+  const [aiTesting, setAiTesting] = useState(false);
+  const [aiActionMsg, setAiActionMsg] = useState("");
 
   const set = (path, value) => {
     setSettings((prev) => {
@@ -77,6 +84,128 @@ export default function Settings({
   const sounds = settings.sounds || {};
   const animations = settings.animations || {};
   const audio = settings.audio || { master: 0.8, muted: false };
+  const ai = settings.ai || {};
+  const aiApi = `http://127.0.0.1:${enginePort || 8799}`;
+  const aiPull = aiStatus?.pull || {};
+  const aiRunning = Boolean(aiStatus?.running);
+  const aiInstalled = Boolean(aiStatus?.installed);
+  const aiTooltip = aiRunning
+    ? "Conectado"
+    : aiInstalled
+      ? "Instalado, sin servicio"
+      : "No instalado";
+  const aiTone = aiRunning ? "ok" : aiInstalled ? "warn" : "bad";
+
+  const formatBytes = (value) => {
+    const bytes = Number(value) || 0;
+    if (bytes >= 1e9) return `${(bytes / 1e9).toFixed(1)} GB`;
+    if (bytes >= 1e6) return `${(bytes / 1e6).toFixed(0)} MB`;
+    return `${bytes} B`;
+  };
+
+  const loadAiStatus = async (baseUrl = ai.base_url) => {
+    setAiLoading(true);
+    try {
+      const query = baseUrl ? `?base_url=${encodeURIComponent(baseUrl)}` : "";
+      const response = await fetch(`${aiApi}/api/ollama/status${query}`, {
+        cache: "no-store",
+      });
+      const data = await response.json();
+      setAiStatus(data);
+      setAiError(data.error || "");
+    } catch {
+      setAiStatus(null);
+      setAiError("El motor local no responde. Iniciá la app o reintentá.");
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const openOllamaInstall = async () => {
+    setAiActionMsg("");
+    try {
+      await fetch(`${aiApi}/api/ollama/install`, { method: "POST" });
+      setAiActionMsg(
+        "Abrí la página de descarga, instalá Ollama, abrilo y volvé a Reintentar."
+      );
+    } catch {
+      setAiActionMsg("No se pudo abrir la página. Entrá a ollama.com/download.");
+    }
+  };
+
+  const pullAiModel = async () => {
+    const model = String(ai.model || "").trim();
+    if (!model) {
+      setAiActionMsg("Escribí el nombre del modelo antes de descargarlo.");
+      return;
+    }
+    setAiActionMsg("Iniciando descarga…");
+    try {
+      const response = await fetch(`${aiApi}/api/ollama/pull`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setAiActionMsg(data.error || "No se pudo iniciar la descarga.");
+        return;
+      }
+      setAiActionMsg(`Descargando ${model}…`);
+      loadAiStatus(ai.base_url);
+    } catch {
+      setAiActionMsg("No se pudo iniciar la descarga. Revisá que Ollama esté abierto.");
+    }
+  };
+
+  const testAi = async () => {
+    setAiTesting(true);
+    setAiTest("");
+    setAiActionMsg("");
+    try {
+      const response = await fetch(`${aiApi}/api/ollama/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ai,
+          prompt: 'Comentario de @test: "¡Hola! ¿Qué se cocina hoy?"',
+        }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setAiTest(`Error: ${data.error || "No se pudo generar la respuesta."}`);
+      } else {
+        setAiTest(String(data.text || "").trim());
+      }
+    } catch {
+      setAiTest("El motor local no responde. Iniciá la app y reintentá.");
+    } finally {
+      setAiTesting(false);
+    }
+  };
+
+  const toggleAiEvent = (kind) => {
+    const current = Array.isArray(ai.respond_to) ? ai.respond_to : [];
+    const next = current.includes(kind)
+      ? current.filter((item) => item !== kind)
+      : [...current, kind];
+    set("ai.respond_to", next);
+  };
+
+  useEffect(() => {
+    if (section !== "ia") return undefined;
+    loadAiStatus(ai.base_url);
+    const id = setInterval(() => loadAiStatus(ai.base_url), 5000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, ai.base_url, enginePort]);
+
+  useEffect(() => {
+    if (section !== "ia" || !aiPull.running) return undefined;
+    const id = setInterval(() => loadAiStatus(ai.base_url), 1500);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, aiPull.running, ai.base_url, enginePort]);
 
   return (
     <main className="settings">
@@ -426,6 +555,300 @@ export default function Settings({
             />
             <span>Silenciar todo</span>
           </label>
+        </section>
+      )}
+
+      {section === "ia" && (
+        <section className="card settings-card">
+          <div className="card__head">
+            <div>
+              <h2>Ollama · IA conversacional</h2>
+              <p className="hint">
+                Lee comentarios, entradas y regalos del LIVE y genera respuestas breves con un
+                modelo local. El texto aparece en el overlay y en el panel; no se publica en el
+                chat de TikTok.
+              </p>
+            </div>
+            <span className={`pill pill--sm pill--${aiTone}`}>
+              <i className={`dot dot--${aiTone}`} />
+              {aiLoading && !aiStatus ? "Consultando…" : aiTooltip}
+            </span>
+          </div>
+
+          {!aiStatus && aiError && (
+            <div className="ai-warning ai-warning--bad">{aiError}</div>
+          )}
+
+          {aiStatus && !aiInstalled && (
+            <>
+              <div className="ai-warning ai-warning--bad">
+                <strong>Ollama no está instalado.</strong> La IA local necesita Ollama para
+                correr el modelo. Descargalo, instalalo y abrí la app antes de probar.
+              </div>
+              <div className="actions">
+                <button className="btn btn--primary" onClick={openOllamaInstall}>
+                  Descargar Ollama
+                </button>
+                <button className="btn btn--ghost" onClick={() => loadAiStatus(ai.base_url)}>
+                  Ya lo instalé, reintentar
+                </button>
+                <a
+                  className="link"
+                  href="https://ollama.com/download"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  ollama.com/download
+                </a>
+              </div>
+            </>
+          )}
+
+          {aiStatus && aiInstalled && !aiRunning && (
+            <>
+              <div className="ai-warning">
+                {aiStatus.error || "Ollama está instalado pero el servicio no responde."}
+                <br />
+                Abrí Ollama (o ejecutá <code>ollama serve</code>) y volvé a reintentar.
+              </div>
+              <div className="actions">
+                <button className="btn btn--primary" onClick={() => loadAiStatus(ai.base_url)}>
+                  Reintentar conexión
+                </button>
+                <button className="btn btn--ghost" onClick={openOllamaInstall}>
+                  Descargar / reinstalar
+                </button>
+              </div>
+            </>
+          )}
+
+          {aiRunning && (
+            <>
+              <div className="ai-status-grid">
+                <div className="ai-status">
+                  <span>Servicio</span>
+                  <strong>{aiStatus.version || "Ollama activo"}</strong>
+                </div>
+                <div className="ai-status">
+                  <span>Modelos instalados</span>
+                  <strong>{aiStatus.models?.length || 0}</strong>
+                </div>
+                <div className="ai-status">
+                  <span>Endpoint</span>
+                  <strong>{aiStatus.base_url}</strong>
+                </div>
+              </div>
+
+              <label className="field">
+                <span className="field__label">Modelo</span>
+                <div className="ai-model-row">
+                  <input
+                    className="input"
+                    list="ollama-models"
+                    value={ai.model || ""}
+                    placeholder="nemotron-3.5-bolt:e4b"
+                    spellCheck="false"
+                    onChange={(event) => set("ai.model", event.target.value)}
+                  />
+                  <datalist id="ollama-models">
+                    {(aiStatus.models || []).map((model) => (
+                      <option key={model} value={model} />
+                    ))}
+                  </datalist>
+                  <button
+                    className="btn btn--ghost btn--sm"
+                    onClick={() => loadAiStatus(ai.base_url)}
+                    disabled={aiLoading}
+                  >
+                    Actualizar
+                  </button>
+                </div>
+                <span className="hint">
+                  Podés usar cualquier modelo instalado o escribir otro tag de Ollama.
+                  {aiStatus.models?.length
+                    ? ` Instalados: ${aiStatus.models.slice(0, 4).join(", ")}${
+                        aiStatus.models.length > 4 ? "…" : ""
+                      }`
+                    : ""}
+                </span>
+              </label>
+
+              {!aiStatus.model_present && (
+                <div className="ai-warning">
+                  El modelo <code>{ai.model || aiStatus.model}</code> no está descargado.
+                  {aiPull.running
+                    ? " La descarga está en curso."
+                    : " Descargalo una vez y queda disponible offline."}
+                </div>
+              )}
+
+              {(aiPull.running || aiPull.status === "error" || aiPull.status === "listo") && (
+                <div className="field">
+                  <span className="field__label">
+                    Descarga del modelo {aiPull.running ? `${aiPull.percent || 0}%` : ""}
+                  </span>
+                  {aiPull.running && (
+                    <div className="ai-progress">
+                      <i style={{ width: `${Math.max(2, aiPull.percent || 0)}%` }} />
+                    </div>
+                  )}
+                  <span className="hint">
+                    {aiPull.error
+                      ? `Error: ${aiPull.error}`
+                      : aiPull.running
+                        ? `${aiPull.status || "descargando"} · ${formatBytes(
+                            aiPull.completed
+                          )} / ${formatBytes(aiPull.total)}`
+                        : aiPull.status === "listo"
+                          ? "Modelo descargado ✓"
+                          : ""}
+                  </span>
+                </div>
+              )}
+              {!aiPull.running && !aiStatus.model_present && (
+                <div className="actions">
+                  <button className="btn btn--secondary btn--sm" onClick={pullAiModel}>
+                    Descargar modelo
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={Boolean(ai.enabled)}
+              onChange={(event) => set("ai.enabled", event.target.checked)}
+            />
+            <span>Responder en el LIVE (leer entradas y generar texto)</span>
+          </label>
+
+          <label className="field">
+            <span className="field__label">URL de Ollama</span>
+            <input
+              className="input"
+              value={ai.base_url || ""}
+              placeholder="http://127.0.0.1:11434"
+              spellCheck="false"
+              onChange={(event) => set("ai.base_url", event.target.value)}
+            />
+            <span className="hint">Por defecto corre en 127.0.0.1:11434.</span>
+          </label>
+
+          <label className="field">
+            <span className="field__label">Personalidad / prompt del sistema</span>
+            <textarea
+              className="input ai-textarea"
+              value={ai.system_prompt || ""}
+              onChange={(event) => set("ai.system_prompt", event.target.value)}
+            />
+            <span className="hint">
+              El modelo recibe el contexto reciente y el evento actual; respondé en 1 o 2 frases.
+            </span>
+          </label>
+
+          <div className="field">
+            <span className="field__label">Leer estas entradas</span>
+            <div className="actions">
+              {[
+                ["comment", "Comentarios"],
+                ["join", "Entradas"],
+                ["gift", "Regalos"],
+              ].map(([kind, label]) => (
+                <label className="check-row" key={kind} style={{ margin: 0 }}>
+                  <input
+                    type="checkbox"
+                    checked={(ai.respond_to || []).includes(kind)}
+                    onChange={() => toggleAiEvent(kind)}
+                  />
+                  <span>{label}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <label className="field">
+            <span className="field__label">
+              Temperatura{" "}
+              <span className="range-value">
+                {Number(ai.temperature || 0).toFixed(2)}
+              </span>
+            </span>
+            <input
+              className="range"
+              type="range"
+              min="0"
+              max="1.5"
+              step="0.05"
+              value={ai.temperature ?? 0.7}
+              onChange={(event) => set("ai.temperature", Number(event.target.value))}
+            />
+          </label>
+
+          <label className="field">
+            <span className="field__label">Máximo de tokens</span>
+            <input
+              className="input"
+              type="number"
+              min="16"
+              max="1024"
+              step="8"
+              value={ai.max_tokens ?? 120}
+              onChange={(event) => set("ai.max_tokens", Number(event.target.value))}
+            />
+            <span className="hint">Más tokens = respuestas más largas y lentas.</span>
+          </label>
+
+          <label className="field">
+            <span className="field__label">
+              Espera entre respuestas{" "}
+              <span className="range-value">{Number(ai.cooldown || 0).toFixed(1)} s</span>
+            </span>
+            <input
+              className="range"
+              type="range"
+              min="0"
+              max="20"
+              step="0.5"
+              value={ai.cooldown ?? 5}
+              onChange={(event) => set("ai.cooldown", Number(event.target.value))}
+            />
+            <span className="hint">Evita que el modelo responda a cada comentario sin pausa.</span>
+          </label>
+
+          <div className="actions">
+            <button className="btn btn--primary" onClick={() => onSave()} disabled={busy}>
+              Guardar ajustes
+            </button>
+            <button
+              className="btn btn--secondary"
+              onClick={testAi}
+              disabled={aiTesting || !aiRunning}
+            >
+              {aiTesting ? "Generando…" : "Probar respuesta"}
+            </button>
+            <button
+              className="btn btn--ghost"
+              onClick={() => loadAiStatus(ai.base_url)}
+              disabled={aiLoading}
+            >
+              {aiLoading ? "Consultando…" : "Reintentar"}
+            </button>
+          </div>
+
+          {aiActionMsg && <p className="hint">{aiActionMsg}</p>}
+          {aiTest && (
+            <div className="ai-result">
+              <span>Respuesta generada</span>
+              {aiTest}
+            </div>
+          )}
+          {aiError && aiRunning && <p className="hint">{aiError}</p>}
+          <p className="hint">
+            La generación corre en tu equipo con Ollama. El texto se muestra en el overlay y en
+            el panel; no se publica automáticamente en el chat de TikTok.
+          </p>
         </section>
       )}
 

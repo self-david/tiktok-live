@@ -9,6 +9,24 @@ from typing import Any, Dict
 SOUND_NAMES = ["none", "chime", "pop", "coin", "cheer", "whoosh", "alert"]
 ANIMATION_STYLES = ["confetti", "burst", "hearts", "none"]
 SOUND_EVENTS = ["join", "comment", "gift", "like", "follow", "action"]
+AI_RESPOND_TO = ["comment", "join", "gift"]
+
+DEFAULT_AI: Dict[str, Any] = {
+    "enabled": False,
+    "base_url": "http://127.0.0.1:11434",
+    "model": "nemotron-3.5-bolt:e4b",
+    "system_prompt": (
+        "Sos el co-host conversacional de un LIVE de TikTok. Respondé en español "
+        "rioplatense, en 1 o 2 frases cortas, con humor y sin markdown. Leé el "
+        "comentario o evento y contestá como si estuvieras en el stream. No inventes "
+        "datos personales ni prometas cosas que no podés cumplir."
+    ),
+    "temperature": 0.7,
+    "max_tokens": 120,
+    "cooldown": 5.0,
+    "timeout": 60.0,
+    "respond_to": ["comment", "join", "gift"],
+}
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "tiktok": {"user": "", "sign_api_key": ""},
@@ -28,6 +46,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "duration": 1.8,
         "intensity": 0.8,
     },
+    "ai": copy.deepcopy(DEFAULT_AI),
 }
 
 
@@ -49,6 +68,37 @@ def _clamp(value: Any, low: float, high: float, fallback: float) -> float:
     except (TypeError, ValueError):
         return fallback
     return max(low, min(high, number))
+
+
+def normalize_ai(raw: Any) -> Dict[str, Any]:
+    """Validate the Ollama/AI section without ever letting bad input through."""
+    data = _merge(DEFAULT_AI, raw if isinstance(raw, dict) else {})
+    base_url = str(data.get("base_url") or "").strip().rstrip("/")
+    if not base_url.startswith(("http://", "https://")):
+        base_url = DEFAULT_AI["base_url"]
+    model = str(data.get("model") or "").strip()[:200] or DEFAULT_AI["model"]
+    prompt = str(data.get("system_prompt") or "").strip()[:4000] or DEFAULT_AI["system_prompt"]
+
+    respond = data.get("respond_to")
+    if not isinstance(respond, list):
+        respond = DEFAULT_AI["respond_to"]
+    clean_respond = []
+    for kind in respond:
+        value = str(kind)
+        if value in AI_RESPOND_TO and value not in clean_respond:
+            clean_respond.append(value)
+
+    return {
+        "enabled": bool(data.get("enabled", False)),
+        "base_url": base_url[:300],
+        "model": model,
+        "system_prompt": prompt,
+        "temperature": _clamp(data.get("temperature"), 0.0, 2.0, 0.7),
+        "max_tokens": int(_clamp(data.get("max_tokens"), 16, 1024, 120)),
+        "cooldown": _clamp(data.get("cooldown"), 0.0, 60.0, 5.0),
+        "timeout": _clamp(data.get("timeout"), 5.0, 300.0, 60.0),
+        "respond_to": clean_respond,
+    }
 
 
 def normalize(raw: Any) -> Dict[str, Any]:
@@ -89,6 +139,7 @@ def normalize(raw: Any) -> Dict[str, Any]:
         "duration": _clamp(animations.get("duration"), 0.4, 8.0, 1.8),
         "intensity": _clamp(animations.get("intensity"), 0.0, 1.0, 0.8),
     }
+    data["ai"] = normalize_ai(data.get("ai"))
     return data
 
 

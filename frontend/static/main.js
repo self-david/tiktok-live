@@ -69,6 +69,8 @@ function connect() {
       game?.onEvent?.(msg.event);
     } else if (msg.type === "action") {
       game?.onAction?.(msg.action);
+    } else if (msg.type === "ai") {
+      game?.onAI?.(msg.ai?.text || "");
     }
   };
 }

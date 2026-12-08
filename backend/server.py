@@ -35,6 +35,7 @@ try:
     from .core.logic.settings import load as load_settings, save as save_settings
     from .core.logic.queue import ActionQueue
     from .core.logic.processor import GiftProcessor
+    from .core.logic.ai import AIService
     from .core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
     from .core.events import Action, Event, User
 except ImportError:
@@ -44,6 +45,7 @@ except ImportError:
     from core.logic.settings import load as load_settings, save as save_settings
     from core.logic.queue import ActionQueue
     from core.logic.processor import GiftProcessor
+    from core.logic.ai import AIService
     from core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
     from core.events import Action, Event, User
 
@@ -59,6 +61,7 @@ async def _broadcast_action(action) -> None:
 
 queue = ActionQueue(handler=_broadcast_action)
 processor = GiftProcessor(gift_map=gift_map, queue=queue, transport=transport)
+ai = AIService(transport=transport)
 
 # Adapter registry (managed by bot.py / endpoints)
 active_adapter: Dict[str, Any] = {
@@ -118,8 +121,15 @@ def create_app() -> FastAPI:
     async def startup() -> None:
         queue.start()
         bus.subscribe(processor.handle)
+        ai.update_settings(settings.get("ai"))
+        await ai.start()
+        bus.subscribe(ai.handle)
         if os.getenv("DEMO", "").lower() in ("1", "true", "yes"):
             await _start_demo()
+
+    @app.on_event("shutdown")
+    async def shutdown() -> None:
+        await ai.stop()
 
     @app.get("/")
     async def index():
@@ -158,8 +168,49 @@ def create_app() -> FastAPI:
         global settings
         raw = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
         settings = save_settings(SETTINGS_PATH, raw)
+        ai.update_settings(settings.get("ai"))
+        if settings.get("ai", {}).get("enabled"):
+            await ai.start()
         await transport.broadcast({"type": "settings", "settings": settings})
         return JSONResponse({"ok": True, "settings": settings})
+
+    @app.get("/api/ai/status")
+    async def ai_status() -> JSONResponse:
+        return JSONResponse(ai.status())
+
+    @app.get("/api/ollama/status")
+    async def ollama_status(base_url: str | None = None) -> JSONResponse:
+        return JSONResponse(await ai.ollama_status(base_url))
+
+    @app.post("/api/ollama/install")
+    async def ollama_install() -> JSONResponse:
+        """Open the official Ollama download page in the user's browser."""
+        await asyncio.to_thread(ai.open_install_page)
+        return JSONResponse({"ok": True, "url": "https://ollama.com/download"})
+
+    @app.post("/api/ollama/pull")
+    async def ollama_pull(payload: Dict[str, Any]) -> JSONResponse:
+        model = str(payload.get("model") or "").strip()
+        if not model:
+            return JSONResponse({"ok": False, "error": "Falta el modelo"}, status_code=400)
+        try:
+            return JSONResponse({"ok": True, **ai.start_pull(model)})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.get("/api/ollama/pull/status")
+    async def ollama_pull_status() -> JSONResponse:
+        return JSONResponse(ai.pull_status())
+
+    @app.post("/api/ollama/test")
+    async def ollama_test(payload: Dict[str, Any]) -> JSONResponse:
+        raw_ai = payload.get("ai")
+        prompt = payload.get("prompt")
+        try:
+            text = await ai.test(raw_ai, prompt)
+            return JSONResponse({"ok": True, "text": text})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
     @app.post("/api/preview")
     async def preview() -> JSONResponse:

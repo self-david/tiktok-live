@@ -444,6 +444,12 @@ export class CookingGame extends GameBase {
     }
   }
 
+  onAI(text) {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    this.chefBubble = { text: clean.slice(0, 180), until: this.time + 7 };
+  }
+
   onAction(action) {
     if (!action || this.closing) return;
     const info = ACTION_INFO[action.name] || ACTION_INFO.default;
