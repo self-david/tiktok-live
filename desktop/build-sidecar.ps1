@@ -29,6 +29,7 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
     --paths (Join-Path $root "backend") `
     --collect-all TikTokLive `
     --collect-all TikTokLiveProto `
+    --collect-all sherpa_onnx `
     (Join-Path $root "backend\bot.py")
 
 if (Test-Path $resources) {

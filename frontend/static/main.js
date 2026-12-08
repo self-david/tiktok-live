@@ -52,6 +52,21 @@ function resize() {
 window.addEventListener("resize", resize);
 resize();
 
+// AI voice: the engine serves a short WAV per reply.
+let aiAudio = null;
+let aiVoiceConf = { enabled: false, volume: 0.9 };
+
+function playAiVoice(ai) {
+  const url = ai?.audio?.url;
+  if (!url || !aiVoiceConf.enabled) return;
+  try {
+    if (aiAudio) aiAudio.pause();
+    aiAudio = new Audio(url.startsWith("http") ? url : API + url);
+    aiAudio.volume = Math.max(0, Math.min(1, aiVoiceConf.volume ?? 0.9));
+    aiAudio.play().catch(() => {});
+  } catch {}
+}
+
 // WebSocket
 const statusEl = document.getElementById("status");
 const clientsEl = document.getElementById("clients");
@@ -65,12 +80,14 @@ function connect() {
     if (msg.type === "hello") {
       giftMap = msg.gifts || {};
       game?.setGiftMap?.(giftMap);
+      if (msg.settings?.tts) aiVoiceConf = msg.settings.tts;
     } else if (msg.type === "event") {
       game?.onEvent?.(msg.event);
     } else if (msg.type === "action") {
       game?.onAction?.(msg.action);
     } else if (msg.type === "ai") {
       game?.onAI?.(msg.ai?.text || "");
+      playAiVoice(msg.ai);
     }
   };
 }

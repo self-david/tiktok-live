@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -36,21 +37,20 @@ def _no_window_flags() -> int:
     return 0
 
 
+LOOPBACK_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])([:/]|$)")
+
+
 def find_ollama() -> Optional[str]:
-    """Locate the CLI even when the Windows installer did not add it to PATH."""
+    """Locate the CLI even when PATH was set before Ollama was installed."""
     found = shutil.which("ollama")
     if found:
         return found
-    candidates = []
-    local_app_data = os.getenv("LOCALAPPDATA")
-    if local_app_data:
-        candidates.append(Path(local_app_data) / "Programs" / "Ollama" / "ollama.exe")
-    program_files = os.getenv("ProgramFiles")
-    if program_files:
-        candidates.append(Path(program_files) / "Ollama" / "ollama.exe")
-    for candidate in candidates:
-        if candidate.exists():
-            return str(candidate)
+    roots = (os.getenv("LOCALAPPDATA"), os.getenv("ProgramFiles"), os.getenv("ProgramFiles(x86)"))
+    for root in filter(None, roots):
+        for relative in (("Programs", "Ollama"), ("Ollama",)):
+            candidate = Path(root).joinpath(*relative, "ollama.exe")
+            if candidate.exists():
+                return str(candidate)
     return None
 
 
@@ -89,6 +89,7 @@ class AIService:
         self.last_text = ""
         self.last_error: Optional[str] = None
         self.last_at = 0.0
+        self.tts = None
         self._pull_lock = threading.Lock()
         self._pull: Dict[str, Any] = self._empty_pull()
         self._pull_thread: Optional[threading.Thread] = None
@@ -106,6 +107,10 @@ class AIService:
             "started": 0.0,
             "updated": 0.0,
         }
+
+    def attach_tts(self, service: Any) -> None:
+        """Optional voice service: turns every reply into a short WAV."""
+        self.tts = service
 
     def update_settings(self, raw: Any) -> None:
         self.settings = normalize_ai(raw)
@@ -194,6 +199,12 @@ class AIService:
                 self.last_text = text
                 self.last_at = time.time()
                 self.last_error = None
+                audio = None
+                if self.tts is not None:
+                    try:
+                        audio = await self.tts.speak(text)
+                    except Exception as exc:  # never lose the text over a voice bug
+                        print(f"[ai] tts error: {exc}")
                 await self.transport.broadcast(
                     {
                         "type": "ai",
@@ -203,6 +214,7 @@ class AIService:
                             "user": item["user"],
                             "event": item["kind"],
                             "model": self.settings.get("model"),
+                            "audio": audio,
                             "ts": time.time(),
                         },
                     }
@@ -284,6 +296,7 @@ class AIService:
             {**self.settings, "base_url": base_url or self.settings.get("base_url")}
         )
         base = str(cfg["base_url"]).rstrip("/")
+        remote = not LOOPBACK_RE.match(base)
         binary = find_ollama()
         version = await asyncio.to_thread(_ollama_version, binary) if binary else None
         models = []
@@ -303,19 +316,29 @@ class AIService:
         installed = bool(binary) or running
         model = str(cfg["model"])
         model_present = any(_same_model(name, model) for name in models)
+        detail = f" ({error})" if error and not running else ""
         if not running:
             if installed:
                 error = (
-                    f"Ollama está instalado pero no responde en {base}. "
+                    f"Ollama está instalado pero no responde en {base}{detail}. "
                     "Abrí Ollama (o ejecutá `ollama serve`) y reintentá."
                 )
+            elif remote:
+                error = (
+                    f"No se pudo conectar con {base}{detail}. Si Ollama corre en otra "
+                    "máquina, arrancalo con OLLAMA_HOST=0.0.0.0 y permití el puerto 11434."
+                )
             else:
-                error = "Ollama no está instalado en este equipo. Descargalo para usar la IA local."
+                error = (
+                    "No encontramos Ollama en este equipo"
+                    f"{detail}. Descargalo para usar la IA local."
+                )
         elif not model_present:
             error = f"El modelo {model} no está descargado. Podés descargarlo desde acá."
 
         return {
             "installed": installed,
+            "remote": remote,
             "running": running,
             "binary": binary,
             "version": version,

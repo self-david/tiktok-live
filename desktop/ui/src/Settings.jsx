@@ -8,6 +8,7 @@ const SECTIONS = [
   { id: "sonidos", label: "Sonidos" },
   { id: "audio", label: "Audio" },
   { id: "ia", label: "Ollama / IA" },
+  { id: "voz", label: "Voz" },
   { id: "general", label: "General" },
 ];
 
@@ -66,6 +67,10 @@ export default function Settings({
   const [aiTest, setAiTest] = useState("");
   const [aiTesting, setAiTesting] = useState(false);
   const [aiActionMsg, setAiActionMsg] = useState("");
+  const [ttsStatus, setTtsStatus] = useState(null);
+  const [ttsLoading, setTtsLoading] = useState(false);
+  const [ttsMsg, setTtsMsg] = useState("");
+  const [ttsTesting, setTtsTesting] = useState(false);
 
   const set = (path, value) => {
     setSettings((prev) => {
@@ -89,11 +94,15 @@ export default function Settings({
   const aiPull = aiStatus?.pull || {};
   const aiRunning = Boolean(aiStatus?.running);
   const aiInstalled = Boolean(aiStatus?.installed);
+  const aiRemote = Boolean(aiStatus?.remote);
+  const aiNeedsInstall = Boolean(aiStatus) && !aiInstalled && !aiRemote;
   const aiTooltip = aiRunning
     ? "Conectado"
     : aiInstalled
       ? "Instalado, sin servicio"
-      : "No instalado";
+      : aiRemote
+        ? "Sin conexión"
+        : "No instalado";
   const aiTone = aiRunning ? "ok" : aiInstalled ? "warn" : "bad";
 
   const formatBytes = (value) => {
@@ -191,6 +200,114 @@ export default function Settings({
       : [...current, kind];
     set("ai.respond_to", next);
   };
+
+  const tts = settings.tts || {};
+  const ttsEngine = ttsStatus?.engines?.[tts.engine] || {};
+  const ttsDownload = ttsStatus?.download || {};
+  const ttsReady = Boolean(ttsStatus?.runtime && ttsEngine.ready);
+  const ttsTone = !ttsStatus
+    ? "idle"
+    : !ttsStatus.runtime
+      ? "bad"
+      : ttsEngine.ready
+        ? "ok"
+        : "warn";
+  const VOICE_LABELS = {
+    ef_dora: "Español · femenina (Dora)",
+    em_alex: "Español · masculina (Alex)",
+    em_santa: "Español · masculina (Santa)",
+  };
+  const voiceLabel = (voice) =>
+    VOICE_LABELS[voice] || `${voice} · ${voice.startsWith("F") ? "femenina" : "masculina"}`;
+  const TTS_LANGS = [
+    ["es", "Español"],
+    ["en", "Inglés"],
+    ["pt", "Portugués"],
+    ["it", "Italiano"],
+    ["fr", "Francés"],
+    ["de", "Alemán"],
+    ["ja", "Japonés"],
+    ["ko", "Coreano"],
+    ["hi", "Hindi"],
+    ["ru", "Ruso"],
+  ];
+
+  const loadTtsStatus = async () => {
+    setTtsLoading(true);
+    try {
+      const response = await fetch(`${aiApi}/api/tts/status`, { cache: "no-store" });
+      setTtsStatus(await response.json());
+    } catch {
+      setTtsStatus(null);
+    } finally {
+      setTtsLoading(false);
+    }
+  };
+
+  const downloadTtsModel = async () => {
+    setTtsMsg("Iniciando descarga…");
+    try {
+      const response = await fetch(`${aiApi}/api/tts/download`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ engine: tts.engine }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setTtsMsg(data.error || "No se pudo iniciar la descarga.");
+        return;
+      }
+      setTtsMsg("Descargando el modelo de voz…");
+      loadTtsStatus();
+    } catch {
+      setTtsMsg("El motor local no responde.");
+    }
+  };
+
+  const testTts = async () => {
+    setTtsTesting(true);
+    setTtsMsg("");
+    try {
+      const response = await fetch(`${aiApi}/api/tts/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tts }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setTtsMsg(data.error || "No se pudo generar la voz.");
+        return;
+      }
+      setTtsMsg(`Voz generada en ${data.ms || 0} ms · ${data.engine} / ${data.voice}`);
+      const clip = new Audio(`${aiApi}${data.url}`);
+      clip.volume = Math.max(
+        0,
+        Math.min(1, (tts.volume ?? 0.9) * (settings.audio?.master ?? 1))
+      );
+      clip
+        .play()
+        .catch(() => setTtsMsg("Se generó el audio pero el navegador bloqueó la reproducción."));
+    } catch {
+      setTtsMsg("El motor local no responde.");
+    } finally {
+      setTtsTesting(false);
+    }
+  };
+
+  useEffect(() => {
+    if (section !== "voz") return undefined;
+    loadTtsStatus();
+    const id = setInterval(loadTtsStatus, 5000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, tts.engine, enginePort]);
+
+  useEffect(() => {
+    if (section !== "voz" || !ttsDownload.running) return undefined;
+    const id = setInterval(loadTtsStatus, 1500);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, ttsDownload.running, enginePort]);
 
   useEffect(() => {
     if (section !== "ia") return undefined;
@@ -579,7 +696,7 @@ export default function Settings({
             <div className="ai-warning ai-warning--bad">{aiError}</div>
           )}
 
-          {aiStatus && !aiInstalled && (
+          {aiNeedsInstall && (
             <>
               <div className="ai-warning ai-warning--bad">
                 <strong>Ollama no está instalado.</strong> La IA local necesita Ollama para
@@ -604,7 +721,7 @@ export default function Settings({
             </>
           )}
 
-          {aiStatus && aiInstalled && !aiRunning && (
+          {aiStatus && !aiNeedsInstall && !aiRunning && (
             <>
               <div className="ai-warning">
                 {aiStatus.error || "Ollama está instalado pero el servicio no responde."}
@@ -848,6 +965,185 @@ export default function Settings({
           <p className="hint">
             La generación corre en tu equipo con Ollama. El texto se muestra en el overlay y en
             el panel; no se publica automáticamente en el chat de TikTok.
+          </p>
+        </section>
+      )}
+
+      {section === "voz" && (
+        <section className="card settings-card">
+          <div className="card__head">
+            <div>
+              <h2>Voz del co-host</h2>
+              <p className="hint">
+                Convierte la respuesta de la IA en audio local. Los dos motores corren en CPU,
+                sin nube y sin GPU; el modelo se descarga una vez y queda offline.
+              </p>
+            </div>
+            <span className={`pill pill--sm pill--${ttsTone}`}>
+              <i className={`dot dot--${ttsTone}`} />
+              {!ttsStatus
+                ? "Consultando…"
+                : !ttsStatus.runtime
+                  ? "Falta sherpa-onnx"
+                  : ttsEngine.ready
+                    ? "Modelo listo"
+                    : "Falta el modelo"}
+            </span>
+          </div>
+
+          {ttsStatus && !ttsStatus.runtime && (
+            <div className="ai-warning ai-warning--bad">
+              Esta instalación del motor no trae <code>sherpa-onnx</code>. Reinstalá la app
+              desde el release más reciente para habilitar la voz.
+            </div>
+          )}
+
+          <label className="field">
+            <span className="field__label">Motor de voz</span>
+            <select
+              className="input"
+              value={tts.engine || "kokoro"}
+              onChange={(event) => {
+                const next = event.target.value;
+                set("tts.engine", next);
+                set("tts.voice", next === "supertonic" ? "F1" : "ef_dora");
+              }}
+            >
+              <option value="kokoro">Kokoro-82M · cálida y liviana (Apache 2.0)</option>
+              <option value="supertonic">Supertonic 3 · rápida y 31 idiomas (OpenRAIL-M)</option>
+            </select>
+            <span className="hint">
+              {tts.engine === "supertonic"
+                ? "Supertonic 3 pesa 99M parámetros y habla 31 idiomas en CPU."
+                : "Kokoro-82M suena más natural en español y gasta menos CPU por frase."}
+            </span>
+          </label>
+
+          <div className="field">
+            <span className="field__label">Modelo</span>
+            <span className="hint">
+              {ttsEngine.ready
+                ? `Descargado · ${ttsEngine.label} (${formatBytes(ttsEngine.size)})`
+                : `Falta ${ttsEngine.label || "el modelo"} (${formatBytes(
+                    ttsEngine.size
+                  )})`}
+              {ttsDownload.running
+                ? ` · ${ttsDownload.percent || 0}% de ${formatBytes(ttsDownload.total)}`
+                : ttsDownload.status === "listo"
+                  ? " · listo ✓"
+                  : ttsDownload.error
+                    ? ` · error: ${ttsDownload.error}`
+                    : ""}
+            </span>
+            {ttsDownload.running && (
+              <div className="ai-progress">
+                <i style={{ width: `${Math.max(2, ttsDownload.percent || 0)}%` }} />
+              </div>
+            )}
+            {!ttsEngine.ready && !ttsDownload.running && (
+              <div className="actions">
+                <button
+                  className="btn btn--secondary btn--sm"
+                  onClick={downloadTtsModel}
+                  disabled={!ttsStatus?.runtime}
+                >
+                  Descargar modelo
+                </button>
+              </div>
+            )}
+          </div>
+
+          <label className="field">
+            <span className="field__label">Voz</span>
+            <select
+              className="input"
+              value={tts.voice || "ef_dora"}
+              onChange={(event) => set("tts.voice", event.target.value)}
+            >
+              {(ttsEngine.voices || []).map((voice) => (
+                <option key={voice} value={voice}>
+                  {voiceLabel(voice)}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {tts.engine === "supertonic" && (
+            <label className="field">
+              <span className="field__label">Idioma de lectura</span>
+              <select
+                className="input"
+                value={tts.lang || "es"}
+                onChange={(event) => set("tts.lang", event.target.value)}
+              >
+                {TTS_LANGS.map(([id, label]) => (
+                  <option key={id} value={id}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+
+          <label className="field">
+            <span className="field__label">
+              Velocidad <span className="range-value">{(tts.speed ?? 1).toFixed(2)}x</span>
+            </span>
+            <input
+              className="range"
+              type="range"
+              min="0.6"
+              max="1.6"
+              step="0.05"
+              value={tts.speed ?? 1}
+              onChange={(event) => set("tts.speed", Number(event.target.value))}
+            />
+          </label>
+
+          <label className="field">
+            <span className="field__label">
+              Volumen de la voz <Percent value={tts.volume ?? 0.9} />
+            </span>
+            <input
+              className="range"
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              value={tts.volume ?? 0.9}
+              onChange={(event) => set("tts.volume", Number(event.target.value))}
+            />
+          </label>
+
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={Boolean(tts.enabled)}
+              onChange={(event) => set("tts.enabled", event.target.checked)}
+            />
+            <span>Leer en voz alta las respuestas de la IA</span>
+          </label>
+
+          <div className="actions">
+            <button className="btn btn--primary" onClick={() => onSave()} disabled={busy}>
+              Guardar ajustes
+            </button>
+            <button
+              className="btn btn--secondary"
+              onClick={testTts}
+              disabled={ttsTesting || !ttsReady}
+            >
+              {ttsTesting ? "Generando…" : "Probar voz"}
+            </button>
+            <button className="btn btn--ghost" onClick={loadTtsStatus} disabled={ttsLoading}>
+              {ttsLoading ? "Consultando…" : "Reintentar"}
+            </button>
+          </div>
+
+          {ttsMsg && <p className="hint">{ttsMsg}</p>}
+          <p className="hint">
+            El audio se reproduce en la ventana de stream y en el navegador del panel. La
+            primera vez el navegador puede pedir un clic en el overlay para habilitar sonido.
           </p>
         </section>
       )}

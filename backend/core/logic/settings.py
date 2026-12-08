@@ -10,6 +10,11 @@ SOUND_NAMES = ["none", "chime", "pop", "coin", "cheer", "whoosh", "alert"]
 ANIMATION_STYLES = ["confetti", "burst", "hearts", "none"]
 SOUND_EVENTS = ["join", "comment", "gift", "like", "follow", "action"]
 AI_RESPOND_TO = ["comment", "join", "gift"]
+TTS_ENGINES = ["kokoro", "supertonic"]
+TTS_VOICES = {
+    "kokoro": ["ef_dora", "em_alex", "em_santa"],
+    "supertonic": ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"],
+}
 
 DEFAULT_AI: Dict[str, Any] = {
     "enabled": False,
@@ -26,6 +31,15 @@ DEFAULT_AI: Dict[str, Any] = {
     "cooldown": 5.0,
     "timeout": 60.0,
     "respond_to": ["comment", "join", "gift"],
+}
+
+DEFAULT_TTS: Dict[str, Any] = {
+    "enabled": False,
+    "engine": "kokoro",
+    "voice": "ef_dora",
+    "speed": 1.0,
+    "volume": 0.9,
+    "lang": "es",
 }
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -47,6 +61,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "intensity": 0.8,
     },
     "ai": copy.deepcopy(DEFAULT_AI),
+    "tts": copy.deepcopy(DEFAULT_TTS),
 }
 
 
@@ -101,6 +116,27 @@ def normalize_ai(raw: Any) -> Dict[str, Any]:
     }
 
 
+def normalize_tts(raw: Any) -> Dict[str, Any]:
+    """Validate the voice section and keep the voice valid for its engine."""
+    data = _merge(DEFAULT_TTS, raw if isinstance(raw, dict) else {})
+    engine = str(data.get("engine") or "").strip().lower()
+    if engine not in TTS_ENGINES:
+        engine = DEFAULT_TTS["engine"]
+    voices = TTS_VOICES[engine]
+    voice = str(data.get("voice") or "").strip()
+    if voice not in voices:
+        voice = voices[0]
+    lang = str(data.get("lang") or "es").strip().lower()[:8] or "es"
+    return {
+        "enabled": bool(data.get("enabled", False)),
+        "engine": engine,
+        "voice": voice,
+        "speed": _clamp(data.get("speed"), 0.5, 2.0, 1.0),
+        "volume": _clamp(data.get("volume"), 0.0, 1.0, 0.9),
+        "lang": lang,
+    }
+
+
 def normalize(raw: Any) -> Dict[str, Any]:
     """Merge with defaults and coerce every field to a safe value."""
     data = _merge(DEFAULT_SETTINGS, raw if isinstance(raw, dict) else {})
@@ -140,6 +176,7 @@ def normalize(raw: Any) -> Dict[str, Any]:
         "intensity": _clamp(animations.get("intensity"), 0.0, 1.0, 0.8),
     }
     data["ai"] = normalize_ai(data.get("ai"))
+    data["tts"] = normalize_tts(data.get("tts"))
     return data
 
 

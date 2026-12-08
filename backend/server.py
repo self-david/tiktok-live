@@ -27,6 +27,11 @@ else:
 FRONTEND = ROOT / "frontend"
 GIFTS_PATH = CONFIG_DIR / "gifts.json"
 SETTINGS_PATH = CONFIG_DIR / "settings.json"
+# Voice models are downloaded on demand and live outside the app bundle.
+TTS_MODELS_DIR = Path(
+    os.getenv("TIKTOK_TTS_DIR")
+    or (Path(os.getenv("APPDATA") or Path.home()) / "TikTokLiveDesktop" / "models" / "tts")
+)
 
 try:
     from .core.bus import EventBus
@@ -36,6 +41,7 @@ try:
     from .core.logic.queue import ActionQueue
     from .core.logic.processor import GiftProcessor
     from .core.logic.ai import AIService
+    from .core.logic.tts import TTSService
     from .core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
     from .core.events import Action, Event, User
 except ImportError:
@@ -46,6 +52,7 @@ except ImportError:
     from core.logic.queue import ActionQueue
     from core.logic.processor import GiftProcessor
     from core.logic.ai import AIService
+    from core.logic.tts import TTSService
     from core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
     from core.events import Action, Event, User
 
@@ -62,6 +69,8 @@ async def _broadcast_action(action) -> None:
 queue = ActionQueue(handler=_broadcast_action)
 processor = GiftProcessor(gift_map=gift_map, queue=queue, transport=transport)
 ai = AIService(transport=transport)
+tts = TTSService(models_dir=TTS_MODELS_DIR)
+ai.attach_tts(tts)
 
 # Adapter registry (managed by bot.py / endpoints)
 active_adapter: Dict[str, Any] = {
@@ -122,6 +131,7 @@ def create_app() -> FastAPI:
         queue.start()
         bus.subscribe(processor.handle)
         ai.update_settings(settings.get("ai"))
+        tts.update_settings(settings.get("tts"))
         await ai.start()
         bus.subscribe(ai.handle)
         if os.getenv("DEMO", "").lower() in ("1", "true", "yes"):
@@ -169,6 +179,7 @@ def create_app() -> FastAPI:
         raw = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
         settings = save_settings(SETTINGS_PATH, raw)
         ai.update_settings(settings.get("ai"))
+        tts.update_settings(settings.get("tts"))
         if settings.get("ai", {}).get("enabled"):
             await ai.start()
         await transport.broadcast({"type": "settings", "settings": settings})
@@ -211,6 +222,35 @@ def create_app() -> FastAPI:
             return JSONResponse({"ok": True, "text": text})
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    @app.get("/api/tts/status")
+    async def tts_status() -> JSONResponse:
+        return JSONResponse(tts.status())
+
+    @app.post("/api/tts/download")
+    async def tts_download(payload: Dict[str, Any]) -> JSONResponse:
+        engine = str(payload.get("engine") or "").strip()
+        try:
+            return JSONResponse({"ok": True, **tts.start_download(engine)})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/tts/test")
+    async def tts_test(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            result = await tts.test(payload.get("tts"), payload.get("text"))
+            return JSONResponse({"ok": True, **result})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    @app.get("/api/tts/audio/{name}")
+    async def tts_audio(name: str):
+        if not re.fullmatch(r"[0-9a-f]{32}\.wav", name):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        path = tts.cache_dir / name
+        if not path.exists():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return FileResponse(str(path), media_type="audio/wav")
 
     @app.post("/api/preview")
     async def preview() -> JSONResponse:

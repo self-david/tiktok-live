@@ -31,6 +31,14 @@ const DEFAULT_SETTINGS = {
     timeout: 60,
     respond_to: ["comment", "join", "gift"],
   },
+  tts: {
+    enabled: false,
+    engine: "kokoro",
+    voice: "ef_dora",
+    speed: 1,
+    volume: 0.9,
+    lang: "es",
+  },
 };
 
 const GAMES = [

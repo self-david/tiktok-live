@@ -247,6 +247,46 @@ function showAlert(user, label) {
   }, duration * 1000);
 }
 
+// ----------------------------------------------------------------- AI voice
+let aiAudio = null;
+let aiAudioQueue = [];
+
+function playAiVoice(ai) {
+  const conf = settings?.tts || {};
+  const url = ai?.audio?.url;
+  if (!url || !conf.enabled) return;
+  if (settings?.audio?.muted) return;
+  const port = window.__enginePort || 8799;
+  const full = url.startsWith("http") ? url : `http://127.0.0.1:${port}${url}`;
+  const play = (src) => {
+    try {
+      if (aiAudio) aiAudio.pause();
+      aiAudio = new Audio(src);
+      aiAudio.volume = Math.max(
+        0,
+        Math.min(1, (conf.volume ?? 0.9) * (settings?.audio?.master ?? 1))
+      );
+      aiAudio.onended = () => {
+        const next = aiAudioQueue.shift();
+        if (next) play(next);
+      };
+      aiAudio.play().catch(() => {
+        // Browsers block audio until the first user gesture: keep it for later.
+        aiAudioQueue.push(src);
+      });
+    } catch {
+      aiAudioQueue.push(src);
+    }
+  };
+  play(full);
+}
+
+window.addEventListener("pointerdown", () => {
+  ensureAudio();
+  const next = aiAudioQueue.shift();
+  if (next) playAiVoice({ audio: { url: next } });
+}, { once: true });
+
 // --------------------------------------------------------------- AI caption
 const aiCaption = document.getElementById("ai-caption");
 let aiCaptionTimer = null;
@@ -323,6 +363,7 @@ function connect() {
       const ai = message.ai || {};
       game?.onAI?.(ai.text || "");
       showAiCaption(ai.text || "", ai.user?.nickname);
+      playAiVoice(ai);
     } else if (message.type === "settings") {
       settings = message.settings || settings;
     }
