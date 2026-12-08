@@ -1,4 +1,4 @@
-import * as THREE from "three";
+import * as THREE from "./vendor/three.module.js";
 import { RobotArena } from "../games/robotArena.js";
 import { BlankGame } from "../games/blank.js";
 import { CirclesGame } from "../games/circles.js";

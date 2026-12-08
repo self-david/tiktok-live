@@ -11,6 +11,12 @@ Event kinds: `join`, `gift`, `comment`, `like`, `follow`, `share`.
 
 Browser → server: any text (ignored) or use HTTP API.
 
+El motor solo acepta conexiones locales: el `Host` tiene que ser `127.0.0.1`, `localhost`
+o `tauri.localhost`, y cualquier `Origin` ajeno se rechaza con 403 (también en `/ws`).
+La `sign_api_key` nunca se devuelve: `GET /api/settings` informa `tiktok.has_sign_api_key`
+y el campo `sign_api_key` siempre llega vacío. Al guardar, un campo vacío conserva la key
+guardada; `tiktok.clear_sign_api_key: true` la borra.
+
 HTTP:
 
 - `GET /` frontend (browser mode)

@@ -109,7 +109,7 @@ export default function App() {
   const [wsState, setWsState] = useState("connecting"); // connecting | open | closed
   const [status, setStatus] = useState(null);
   const [user, setUser] = useState("");
-  const [signKey, setSignKey] = useState(() => localStorage.getItem("signKey") || "");
+  const [signKey, setSignKey] = useState("");
   const [view, setView] = useState("panel");
   const [settings, setSettings] = useState(DEFAULT_SETTINGS);
   const [settingsMsg, setSettingsMsg] = useState("");
@@ -127,6 +127,11 @@ export default function App() {
   const [updateProgress, setUpdateProgress] = useState(0);
   const [updateError, setUpdateError] = useState("");
   const pendingUpdate = useRef(null);
+
+  // La key de firma vive solo en el motor: no se guarda en el navegador.
+  useEffect(() => {
+    localStorage.removeItem("signKey");
+  }, []);
 
   // Resolve the real engine port exposed by Tauri (falls back to 8799 in browser dev).
   useEffect(() => {
@@ -332,7 +337,6 @@ export default function App() {
           const next = data.settings || DEFAULT_SETTINGS;
           setSettings(next);
           if (next.tiktok?.user) setUser(next.tiktok.user);
-          if (next.tiktok?.sign_api_key) setSignKey(next.tiktok.sign_api_key);
           if (next.overlay?.game) setGame(next.overlay.game);
         })
         .catch(() => {
@@ -418,7 +422,6 @@ export default function App() {
     }
     setBusy(true);
     setNotice(null);
-    localStorage.setItem("signKey", signKey);
     try {
       const data = await request("/api/tiktok/start", {
         user: clean,
@@ -497,24 +500,30 @@ export default function App() {
     }
   };
 
-  const saveSettings = async () => {
+  const saveSettings = async (options = {}) => {
     setSettingsMsg("Guardando…");
+    const clearKey = Boolean(options?.clearSignKey);
+    const typedKey = signKey.trim();
+    const tiktok = {
+      ...settings.tiktok,
+      user: user.trim().replace(/^@+/, ""),
+    };
+    if (typedKey) tiktok.sign_api_key = typedKey;
+    if (clearKey) {
+      tiktok.sign_api_key = "";
+      tiktok.clear_sign_api_key = true;
+    }
     const next = {
       ...settings,
-      tiktok: {
-        ...settings.tiktok,
-        user: user.trim().replace(/^@+/, ""),
-        sign_api_key: signKey.trim(),
-      },
+      tiktok,
       overlay: { ...settings.overlay, game },
     };
     try {
       const data = await request("/api/settings", { settings: next });
       if (data.ok) {
         setSettings(data.settings);
-        setSignKey(data.settings.tiktok.sign_api_key || "");
-        localStorage.setItem("signKey", data.settings.tiktok.sign_api_key || "");
-        setSettingsMsg("Guardado ✓");
+        setSignKey("");
+        setSettingsMsg(clearKey ? "API key borrada ✓" : "Guardado ✓");
         setTimeout(() => setSettingsMsg(""), 2500);
       } else {
         setSettingsMsg("No se pudo guardar");

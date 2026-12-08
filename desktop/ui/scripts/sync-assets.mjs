@@ -21,8 +21,11 @@ console.log(`games → ${gamesTarget}`);
 
 // three.js para el overlay y para el modo navegador (sin CDN).
 const three = join(uiRoot, "node_modules", "three", "build", "three.module.js");
+// El overlay importa three con una ruta relativa (sin importmap inline, que
+// quedaría bloqueado por el CSP de la app): por eso copia junto a main.js.
 for (const dir of [
   join(uiRoot, "public", "game", "vendor"),
+  join(uiRoot, "public", "game", "static", "vendor"),
   join(repoRoot, "frontend", "static", "vendor"),
 ]) {
   mkdirSync(dir, { recursive: true });

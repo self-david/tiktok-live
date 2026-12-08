@@ -90,6 +90,8 @@ MAX_SCENES = 8
 MAX_PARTICIPANTS = 8
 # Pausa entre líneas al unir el audio de una historia, en segundos.
 AUDIO_GAP = 0.35
+# Tasa única del WAV final: cubre los dos motores sin resamplear hacia abajo.
+AUDIO_RATE = 44100
 # Cada agente se reintenta: un JSON roto no debe tirar abajo toda la historia.
 AGENT_ATTEMPTS = 3
 # The creator prefers a small model: a story needs many calls and a local 3B
@@ -829,39 +831,45 @@ class StoryService:
         try:
             if not lines:
                 raise RuntimeError("La historia no tiene líneas para leer.")
-            chunks: List[tuple] = []
-            for index, (text, voice) in enumerate(lines, start=1):
-                with self._lock:
-                    self._audio.update(
-                        {
-                            "line": index,
-                            "lines": total,
-                            "percent": int((index - 1) * 95 / total),
-                            "label": f"Sintetizando la línea {index} de {total}…",
-                        }
-                    )
-                path = self.tts.synthesize_file(
-                    text, {"engine": self._engine_for(voice), "voice": voice}
-                )
-                with wave.open(str(path), "rb") as handle:
-                    rate = handle.getframerate() or 24000
-                    frames = handle.readframes(handle.getnframes())
-                chunks.append((rate, array("h", frames)))
-
-            target = max(rate for rate, _ in chunks) or 24000
-            gap = array("h", bytes(2 * max(0, int(target * AUDIO_GAP))))
-            out = array("h")
-            for rate, samples in chunks:
-                out.extend(_resample(samples, rate, target))
-                out.extend(gap)
             path = self.audio_path(story_id)
             path.parent.mkdir(parents=True, exist_ok=True)
-            with wave.open(str(path), "wb") as handle:
-                handle.setnchannels(1)
-                handle.setsampwidth(2)
-                handle.setframerate(target)
-                handle.writeframes(out.tobytes())
-            seconds = round(len(out) / target, 1)
+            # Se escribe a un archivo temporal, línea por línea: una historia
+            # larga no se acumula entera en memoria ni pisa el audio anterior.
+            partial = path.with_suffix(".part")
+            gap = array("h", bytes(2 * max(0, int(AUDIO_RATE * AUDIO_GAP))))
+            frames_written = 0
+            try:
+                with wave.open(str(partial), "wb") as output:
+                    output.setnchannels(1)
+                    output.setsampwidth(2)
+                    output.setframerate(AUDIO_RATE)
+                    for index, (text, voice) in enumerate(lines, start=1):
+                        with self._lock:
+                            self._audio.update(
+                                {
+                                    "line": index,
+                                    "lines": total,
+                                    "percent": int((index - 1) * 95 / total),
+                                    "label": f"Sintetizando la línea {index} de {total}…",
+                                }
+                            )
+                        clip = self.tts.synthesize_file(
+                            text, {"engine": self._engine_for(voice), "voice": voice}
+                        )
+                        with wave.open(str(clip), "rb") as handle:
+                            rate = handle.getframerate() or AUDIO_RATE
+                            samples = array(
+                                "h", handle.readframes(handle.getnframes())
+                            )
+                        samples = _resample(samples, rate, AUDIO_RATE)
+                        output.writeframes(samples.tobytes())
+                        output.writeframes(gap.tobytes())
+                        frames_written += len(samples) + len(gap)
+                partial.replace(path)
+            except Exception:
+                partial.unlink(missing_ok=True)
+                raise
+            seconds = round(frames_written / AUDIO_RATE, 1)
             with self._lock:
                 self._audio.update(
                     {

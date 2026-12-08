@@ -56,7 +56,9 @@ fn health_check(port: u16) -> bool {
         Err(_) => return false,
     };
     let response = String::from_utf8_lossy(&buf[..n]);
-    response.contains("200")
+    // Solo la línea de estado: un cuerpo con "200" no alcanza para dar por
+    // bueno a un proceso ajeno que escuche en el puerto.
+    response.starts_with("HTTP/1.1 200") || response.starts_with("HTTP/1.0 200")
 }
 
 // Reuse a healthy engine if one is already answering on any port in the range.

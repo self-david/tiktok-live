@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { ANIMATION_OPTIONS, SOUND_OPTIONS, playSound } from "./sounds";
 
 const SECTIONS = [
@@ -71,6 +71,17 @@ export default function Settings({
   const [ttsLoading, setTtsLoading] = useState(false);
   const [ttsMsg, setTtsMsg] = useState("");
   const [ttsTesting, setTtsTesting] = useState(false);
+  // La preview anterior se corta antes de crear otra: no quedan audios vivos.
+  const clipRef = useRef(null);
+
+  const stopClip = () => {
+    if (!clipRef.current) return;
+    clipRef.current.pause();
+    clipRef.current.src = "";
+    clipRef.current = null;
+  };
+
+  useEffect(() => stopClip, []);
 
   const set = (path, value) => {
     setSettings((prev) => {
@@ -286,7 +297,9 @@ export default function Settings({
         return;
       }
       setTtsMsg(`Voz generada en ${data.ms || 0} ms · ${data.engine} / ${data.voice}`);
+      stopClip();
       const clip = new Audio(`${aiApi}${data.url}`);
+      clipRef.current = clip;
       clip.volume = Math.max(
         0,
         Math.min(1, (tts.volume ?? 0.9) * (settings.audio?.master ?? 1))
@@ -401,17 +414,24 @@ export default function Settings({
               placeholder="Sign API key"
               spellCheck="false"
               autoComplete="off"
-              onChange={(event) => {
-                const value = event.target.value;
-                setSignKey(value);
-                localStorage.setItem("signKey", value);
-              }}
+              onChange={(event) => setSignKey(event.target.value)}
             />
             <span className="hint">
-              Se guarda en este equipo y en el motor. Podés pegarla y cerrar la app: queda
-              guardada.
+              {settings.tiktok?.has_sign_api_key
+                ? "Hay una key guardada. Dejá el campo vacío para conservarla o escribí otra para reemplazarla."
+                : "Se guarda en el motor, nunca se muestra de vuelta. Podés pegarla y cerrar la app: queda guardada."}
             </span>
           </label>
+
+          {settings.tiktok?.has_sign_api_key && (
+            <button
+              className="btn btn--ghost btn--sm"
+              onClick={() => onSave({ clearSignKey: true })}
+              disabled={busy}
+            >
+              Quitar key guardada
+            </button>
+          )}
 
           <div className="actions">
             <button className="btn btn--secondary" onClick={() => onSave()}>

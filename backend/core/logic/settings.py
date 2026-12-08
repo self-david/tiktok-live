@@ -189,6 +189,18 @@ def load(path: Path) -> Dict[str, Any]:
     return normalize({})
 
 
+def public_settings(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Settings that are safe to send to the UI: never the stored signing key."""
+    out = copy.deepcopy(data)
+    tiktok = out.get("tiktok") if isinstance(out.get("tiktok"), dict) else {}
+    out["tiktok"] = {
+        "user": str(tiktok.get("user") or ""),
+        "sign_api_key": "",
+        "has_sign_api_key": bool(str(tiktok.get("sign_api_key") or "").strip()),
+    }
+    return out
+
+
 def save(path: Path, settings: Any) -> Dict[str, Any]:
     data = normalize(settings)
     path.parent.mkdir(parents=True, exist_ok=True)

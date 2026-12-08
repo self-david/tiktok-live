@@ -8,6 +8,7 @@ import re
 import sys
 from pathlib import Path
 from typing import Any, Dict
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -42,7 +43,11 @@ try:
     from .core.bus import EventBus
     from .core.transport import Transport
     from .core.logic.gift_map import load as load_gift_map, save as save_gift_map
-    from .core.logic.settings import load as load_settings, save as save_settings
+    from .core.logic.settings import (
+        load as load_settings,
+        public_settings,
+        save as save_settings,
+    )
     from .core.logic.queue import ActionQueue
     from .core.logic.processor import GiftProcessor
     from .core.logic.ai import AIService
@@ -54,7 +59,11 @@ except ImportError:
     from core.bus import EventBus
     from core.transport import Transport
     from core.logic.gift_map import load as load_gift_map, save as save_gift_map
-    from core.logic.settings import load as load_settings, save as save_settings
+    from core.logic.settings import (
+        load as load_settings,
+        public_settings,
+        save as save_settings,
+    )
     from core.logic.queue import ActionQueue
     from core.logic.processor import GiftProcessor
     from core.logic.ai import AIService
@@ -95,6 +104,40 @@ active_adapter: Dict[str, Any] = {
 
 USERNAME_RE = re.compile(r"^[A-Za-z0-9._]{1,64}$")
 
+# El motor es local y sin login: solo lo pueden usar la app, el overlay y el
+# servidor de desarrollo. Cualquier otra página queda afuera aunque conozca el
+# puerto, y el chequeo de Host evita el DNS rebinding.
+LOCAL_HOSTNAMES = {"127.0.0.1", "localhost", "::1", "tauri.localhost"}
+LOCAL_ORIGIN_RE = (
+    r"^(https?://(127\.0\.0\.1|localhost|\[::1\]|tauri\.localhost)(:\d+)?"
+    r"|tauri://localhost)$"
+)
+
+
+def _host_name(value: str) -> str:
+    text = str(value or "").strip().lower()
+    if text.startswith("["):
+        end = text.find("]")
+        return text[1:end] if end != -1 else ""
+    if text.count(":") == 1:
+        return text.split(":", 1)[0]
+    return text
+
+
+def _local_host(value: str) -> bool:
+    return _host_name(value) in LOCAL_HOSTNAMES
+
+
+def _local_origin(value: str) -> bool:
+    try:
+        parts = urlsplit(str(value or ""))
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    if parts.scheme == "tauri":
+        return host == "localhost"
+    return parts.scheme in ("http", "https") and host in LOCAL_HOSTNAMES
+
 
 def _task_running() -> bool:
     task = active_adapter.get("task")
@@ -127,11 +170,20 @@ def create_app() -> FastAPI:
     # server) and talks to this server on 127.0.0.1:8799, so it is cross-origin.
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origin_regex=LOCAL_ORIGIN_RE,
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.middleware("http")
+    async def local_only(request, call_next):
+        if not _local_host(request.headers.get("host", "")):
+            return JSONResponse({"error": "host no permitido"}, status_code=403)
+        origin = request.headers.get("origin")
+        if origin and not _local_origin(origin):
+            return JSONResponse({"error": "origen no permitido"}, status_code=403)
+        return await call_next(request)
 
     # Serve frontend static assets (browser mode only; Tauri ships its own UI)
     if (FRONTEND / "static").exists():
@@ -152,6 +204,8 @@ def create_app() -> FastAPI:
 
     @app.on_event("shutdown")
     async def shutdown() -> None:
+        await queue.stop()
+        await _stop_adapter()
         await ai.stop()
 
     @app.get("/")
@@ -184,19 +238,32 @@ def create_app() -> FastAPI:
 
     @app.get("/api/settings")
     async def get_settings() -> JSONResponse:
-        return JSONResponse({"ok": True, "settings": settings})
+        # Nunca se devuelve la sign API key, solo si hay una guardada.
+        return JSONResponse({"ok": True, "settings": public_settings(settings)})
 
     @app.post("/api/settings")
     async def set_settings(payload: Dict[str, Any]) -> JSONResponse:
         global settings
         raw = payload.get("settings") if isinstance(payload.get("settings"), dict) else payload
+        raw = dict(raw)
+        incoming = raw.get("tiktok") if isinstance(raw.get("tiktok"), dict) else {}
+        incoming = dict(incoming)
+        clear = bool(incoming.pop("clear_sign_api_key", False))
+        key = str(incoming.get("sign_api_key") or "").strip()
+        if not key and not clear:
+            # El campo llega vacío porque la key no se muestra: se conserva.
+            key = str(settings.get("tiktok", {}).get("sign_api_key") or "")
+        incoming["sign_api_key"] = key
+        raw["tiktok"] = incoming
         settings = save_settings(SETTINGS_PATH, raw)
         ai.update_settings(settings.get("ai"))
         tts.update_settings(settings.get("tts"))
         if settings.get("ai", {}).get("enabled"):
             await ai.start()
-        await transport.broadcast({"type": "settings", "settings": settings})
-        return JSONResponse({"ok": True, "settings": settings})
+        await transport.broadcast(
+            {"type": "settings", "settings": public_settings(settings)}
+        )
+        return JSONResponse({"ok": True, "settings": public_settings(settings)})
 
     @app.get("/api/ai/status")
     async def ai_status() -> JSONResponse:
@@ -267,12 +334,15 @@ def create_app() -> FastAPI:
 
     @app.get("/api/stories/status")
     async def stories_status() -> JSONResponse:
-        return JSONResponse(stories.status())
+        # status() consulta a Ollama y lee la carpeta: fuera del event loop.
+        return JSONResponse(await asyncio.to_thread(stories.status))
 
     @app.post("/api/stories/categories")
     async def stories_save_categories(payload: Dict[str, Any]) -> JSONResponse:
         try:
-            items = stories.save_categories(payload.get("categories"))
+            items = await asyncio.to_thread(
+                stories.save_categories, payload.get("categories")
+            )
             return JSONResponse({"ok": True, "categories": items})
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
@@ -280,18 +350,23 @@ def create_app() -> FastAPI:
     @app.post("/api/stories/create")
     async def stories_create(payload: Dict[str, Any]) -> JSONResponse:
         try:
-            return JSONResponse({"ok": True, **stories.start(payload)})
+            return JSONResponse(
+                {"ok": True, **(await asyncio.to_thread(stories.start, payload))}
+            )
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
     @app.get("/api/stories")
     async def stories_list() -> JSONResponse:
-        return JSONResponse({"ok": True, "items": stories.list()})
+        items = await asyncio.to_thread(stories.list)
+        return JSONResponse({"ok": True, "items": items})
 
     @app.post("/api/stories/{story_id}/audio")
     async def stories_audio(story_id: str) -> JSONResponse:
         try:
-            return JSONResponse({"ok": True, "audio": stories.start_audio(story_id)})
+            return JSONResponse(
+                {"ok": True, "audio": await asyncio.to_thread(stories.start_audio, story_id)}
+            )
         except FileNotFoundError:
             return JSONResponse(
                 {"ok": False, "error": "No encontramos esa historia."}, status_code=404
@@ -316,8 +391,9 @@ def create_app() -> FastAPI:
     @app.get("/api/stories/{story_id}")
     async def stories_get(story_id: str) -> JSONResponse:
         try:
-            story = stories.load(story_id)
-            return JSONResponse({**story, "audio": stories.audio_info(story_id)})
+            story = await asyncio.to_thread(stories.load, story_id)
+            audio = await asyncio.to_thread(stories.audio_info, story_id)
+            return JSONResponse({**story, "audio": audio})
         except FileNotFoundError:
             return JSONResponse({"error": "no encontrada"}, status_code=404)
         except Exception as exc:
@@ -326,7 +402,7 @@ def create_app() -> FastAPI:
     @app.delete("/api/stories/{story_id}")
     async def stories_delete(story_id: str) -> JSONResponse:
         try:
-            ok = stories.delete(story_id)
+            ok = await asyncio.to_thread(stories.delete, story_id)
             audio = stories.audio_path(story_id)
             if audio.exists():
                 audio.unlink()
@@ -417,9 +493,22 @@ def create_app() -> FastAPI:
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
-        await transport.connect(ws)
+        origin = ws.headers.get("origin")
+        if not _local_host(ws.headers.get("host", "")) or (
+            origin and not _local_origin(origin)
+        ):
+            await ws.close(code=1008)
+            return
+        if not await transport.connect(ws):
+            return
         await ws.send_text(
-            json.dumps({"type": "hello", "gifts": gift_map, "settings": settings})
+            json.dumps(
+                {
+                    "type": "hello",
+                    "gifts": gift_map,
+                    "settings": public_settings(settings),
+                }
+            )
         )
         try:
             while True:

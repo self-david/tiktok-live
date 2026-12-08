@@ -4,18 +4,32 @@ const tableBody = document.querySelector("#giftTable tbody");
 const logEl = document.getElementById("log");
 const msgEl = document.getElementById("msg");
 
-function addRow(gift = "", action = "") {
-  const tr = document.createElement("tr");
-  tr.innerHTML = `
-    <td><input class="g" value="${escape(gift)}" placeholder="Rose" /></td>
-    <td><input class="a" value="${escape(action)}" placeholder="burst" /></td>
-    <td><button class="admin__del" type="button">✕</button></td>`;
-  tr.querySelector(".admin__del").onclick = () => tr.remove();
-  tableBody.appendChild(tr);
+function inputCell(className, value, placeholder) {
+  const cell = document.createElement("td");
+  const input = document.createElement("input");
+  input.className = className;
+  input.placeholder = placeholder;
+  // value como propiedad: nada del contenido se interpreta como HTML.
+  input.value = String(value ?? "");
+  cell.appendChild(input);
+  return cell;
 }
 
-function escape(v) {
-  return String(v ?? "").replace(/"/g, "&quot;");
+function addRow(gift = "", action = "") {
+  const tr = document.createElement("tr");
+  const removeCell = document.createElement("td");
+  const remove = document.createElement("button");
+  remove.className = "admin__del";
+  remove.type = "button";
+  remove.textContent = "✕";
+  remove.onclick = () => tr.remove();
+  removeCell.appendChild(remove);
+  tr.append(
+    inputCell("g", gift, "Rose"),
+    inputCell("a", action, "burst"),
+    removeCell
+  );
+  tableBody.appendChild(tr);
 }
 
 function collectMap() {

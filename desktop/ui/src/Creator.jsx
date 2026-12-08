@@ -41,6 +41,18 @@ export default function Creator({ enginePort, engine }) {
   const [catDraft, setCatDraft] = useState([]);
   const [catMsg, setCatMsg] = useState("");
   const nextId = useRef(1);
+  const clipRef = useRef(null);
+
+  useEffect(
+    () => () => {
+      if (clipRef.current) {
+        clipRef.current.pause();
+        clipRef.current.src = "";
+        clipRef.current = null;
+      }
+    },
+    []
+  );
 
   const voiceOptions = useMemo(() => {
     const out = [];
@@ -158,7 +170,12 @@ export default function Creator({ enginePort, engine }) {
         setPreviewMsg(data.error || "No se pudo generar la voz.");
         return;
       }
+      if (clipRef.current) {
+        clipRef.current.pause();
+        clipRef.current.src = "";
+      }
       const clip = new Audio(`${api}${data.url}`);
+      clipRef.current = clip;
       clip
         .play()
         .catch(() => setPreviewMsg("Se generó el audio pero el navegador bloqueó la reproducción."));

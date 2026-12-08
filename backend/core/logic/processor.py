@@ -42,8 +42,14 @@ class GiftProcessor:
         self._last[key] = (count, now)
 
         if len(self._last) > 500:  # keep the tracker from growing forever
-            cutoff = now - 60
-            self._last = {k: v for k, v in self._last.items() if v[1] >= cutoff}
+            cutoff = now - self._window
+            kept = {k: v for k, v in self._last.items() if v[1] >= cutoff}
+            if len(kept) > 500:
+                # Ráfaga de miles de usuarios distintos: quedarse con los últimos.
+                kept = dict(
+                    sorted(kept.items(), key=lambda item: item[1][1], reverse=True)[:400]
+                )
+            self._last = kept
 
         action = Action(
             name=action_name,
