@@ -33,14 +33,23 @@ export default function Creator({ enginePort, engine }) {
   });
   const [participants, setParticipants] = useState([{ ...DEFAULT_PARTICIPANT }]);
   const [msg, setMsg] = useState("");
+  const [previewing, setPreviewing] = useState("");
+  const [previewMsg, setPreviewMsg] = useState("");
   const [story, setStory] = useState(null);
+  const [catEditing, setCatEditing] = useState(false);
+  const [catDraft, setCatDraft] = useState([]);
+  const [catMsg, setCatMsg] = useState("");
   const nextId = useRef(1);
 
   const voiceOptions = useMemo(() => {
     const out = [];
     for (const [engineName, list] of Object.entries(voices || {})) {
       for (const voice of list || []) {
-        out.push({ value: voice, label: `${engineName === "kokoro" ? "Kokoro" : "Supertonic"} · ${voice}` });
+        out.push({
+          value: voice,
+          engine: engineName,
+          label: `${engineName === "kokoro" ? "Kokoro" : "Supertonic"} · ${voice}`,
+        });
       }
     }
     return out;
@@ -126,6 +135,38 @@ export default function Creator({ enginePort, engine }) {
   const removeParticipant = (id) =>
     setParticipants((prev) => prev.filter((item) => item.id !== id));
 
+  // La voz pertenece a un motor (kokoro o supertonic): hay que decirle cuál.
+  const engineFor = (voice) =>
+    Object.entries(voices || {}).find(([, list]) => (list || []).includes(voice))?.[0] ||
+    voiceOptions[0]?.engine ||
+    "kokoro";
+
+  const previewVoice = async (voice) => {
+    if (previewing) return;
+    setPreviewing(voice);
+    setPreviewMsg("");
+    try {
+      const response = await fetch(`${api}/api/tts/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tts: { engine: engineFor(voice), voice } }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setPreviewMsg(data.error || "No se pudo generar la voz.");
+        return;
+      }
+      const clip = new Audio(`${api}${data.url}`);
+      clip
+        .play()
+        .catch(() => setPreviewMsg("Se generó el audio pero el navegador bloqueó la reproducción."));
+    } catch {
+      setPreviewMsg("El motor local no responde.");
+    } finally {
+      setPreviewing("");
+    }
+  };
+
   const generate = async () => {
     setMsg("");
     if (!form.description.trim() && !form.prompt.trim()) {
@@ -190,6 +231,45 @@ export default function Creator({ enginePort, engine }) {
   const categories = status?.categories || [];
   const running = Boolean(status?.running);
   const log = status?.log || [];
+
+  const startCategories = () => {
+    setCatDraft(categories.map((item) => ({ ...item })));
+    setCatMsg("");
+    setCatEditing(true);
+  };
+
+  const editCategory = (index, key, value) =>
+    setCatDraft((prev) => prev.map((item, at) => (at === index ? { ...item, [key]: value } : item)));
+
+  const removeCategory = (index) =>
+    setCatDraft((prev) => prev.filter((_, at) => at !== index));
+
+  const addCategory = () =>
+    setCatDraft((prev) => [...prev, { id: "", label: "Nueva categoría", brief: "", prompt: "" }]);
+
+  const saveCategories = async () => {
+    try {
+      const response = await fetch(`${api}/api/stories/categories`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ categories: catDraft }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setCatMsg(data.error || "No se pudieron guardar las categorías.");
+        return;
+      }
+      const next = data.categories || [];
+      setStatus((prev) => (prev ? { ...prev, categories: next } : prev));
+      if (!next.some((item) => item.id === form.category)) {
+        set("category", next[0]?.id || "");
+      }
+      setCatMsg("");
+      setCatEditing(false);
+    } catch {
+      setCatMsg("El motor local no responde.");
+    }
+  };
 
   return (
     <main className="grid">
@@ -334,6 +414,14 @@ export default function Creator({ enginePort, engine }) {
               </select>
               <button
                 className="icon-btn"
+                title="Escuchar esta voz"
+                onClick={() => previewVoice(item.voice)}
+                disabled={Boolean(previewing)}
+              >
+                {previewing === item.voice ? "…" : "▶"}
+              </button>
+              <button
+                className="icon-btn"
                 title="Quitar"
                 onClick={() => removeParticipant(item.id)}
                 disabled={participants.length <= 1}
@@ -342,6 +430,8 @@ export default function Creator({ enginePort, engine }) {
               </button>
             </div>
           ))}
+
+          {previewMsg && <p className="hint">{previewMsg}</p>}
 
           <div className="actions actions--end">
             {msg && <span className="hint">{msg}</span>}
@@ -387,6 +477,100 @@ export default function Creator({ enginePort, engine }) {
           </div>
 
           {status?.dir && <p className="hint hint--mono">{status.dir}</p>}
+        </section>
+
+        <section className="card">
+          <div className="card__head">
+            <div>
+              <h2>Categorías</h2>
+              <p className="hint">
+                El nombre, la consigna y el system prompt que reciben los agentes en cada
+                categoría.
+              </p>
+            </div>
+            {catEditing ? (
+              <div className="actions">
+                <button className="btn btn--ghost btn--sm" onClick={() => setCatEditing(false)}>
+                  Cancelar
+                </button>
+                <button className="btn btn--primary btn--sm" onClick={saveCategories}>
+                  Guardar
+                </button>
+              </div>
+            ) : (
+              <button className="btn btn--ghost btn--sm" onClick={startCategories}>
+                Editar
+              </button>
+            )}
+          </div>
+
+          {!catEditing && (
+            <div className="story-log">
+              {categories.map((item) => (
+                <div className="story-log__item" key={item.id}>
+                  <span className="tag">{item.id}</span>
+                  <span>
+                    <strong>{item.label}</strong>
+                    {item.brief ? ` · ${item.brief}` : ""}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {catEditing && (
+            <>
+              {catDraft.map((item, index) => (
+                <div className="story-category" key={index}>
+                  <div className="story-category__head">
+                    <input
+                      className="input"
+                      value={item.label}
+                      placeholder="Nombre"
+                      onChange={(event) => editCategory(index, "label", event.target.value)}
+                    />
+                    <input
+                      className="input"
+                      value={item.id}
+                      placeholder="id"
+                      title="Se usa en el archivo de la historia"
+                      onChange={(event) => editCategory(index, "id", event.target.value)}
+                    />
+                    <button
+                      className="icon-btn"
+                      title="Quitar"
+                      onClick={() => removeCategory(index)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                  <label className="field">
+                    <span className="field__label">Consigna</span>
+                    <textarea
+                      className="input ai-textarea"
+                      value={item.brief}
+                      onChange={(event) => editCategory(index, "brief", event.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field__label">System prompt</span>
+                    <textarea
+                      className="input ai-textarea"
+                      value={item.prompt}
+                      placeholder="Cómo tiene que contar el guionista esta categoría"
+                      onChange={(event) => editCategory(index, "prompt", event.target.value)}
+                    />
+                  </label>
+                </div>
+              ))}
+              <div className="actions actions--end">
+                {catMsg && <span className="hint">{catMsg}</span>}
+                <button className="btn btn--ghost btn--sm" onClick={addCategory}>
+                  + Categoría
+                </button>
+              </div>
+            </>
+          )}
         </section>
 
         <section className="card">

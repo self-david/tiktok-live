@@ -548,7 +548,21 @@ select.input { cursor: pointer; }
 
 .story-participant {
   display: grid;
-  grid-template-columns: 1.2fr 1fr 0.9fr auto;
+  grid-template-columns: 1.2fr 1fr 0.9fr auto auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.story-category {
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+
+.story-category__head {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr auto;
   gap: 8px;
   align-items: center;
   margin-bottom: 8px;
@@ -603,6 +617,7 @@ select.input { cursor: pointer; }
 
 @media (max-width: 720px) {
   .story-participant { grid-template-columns: 1fr; }
+  .story-category__head { grid-template-columns: 1fr; }
   .story-row { flex-direction: column; align-items: flex-start; }
   .sound-row { grid-template-columns: 1fr; gap: 7px; }
   .sound-row__volume { text-align: left; }
