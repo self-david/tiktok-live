@@ -7,6 +7,7 @@ a busy chat cannot spawn hundreds of simultaneous requests.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 import os
@@ -161,22 +162,106 @@ def get_json(url: str, timeout: float) -> Dict[str, Any]:
         raise RuntimeError(f"Sin conexión con Ollama: {exc.reason}") from exc
 
 
+THINK_BLOCK_RE = re.compile(r"<(think|thinking|reasoning)>.*?</\1>", re.S | re.I)
+REASONING_RE = re.compile(r"deepseek[-_]?r1|qwq|reasoner|marco-o1|thinking", re.I)
+
+
+def _strip_fences(text: str) -> str:
+    """Quita los bloques de markdown que envuelven al JSON."""
+    text = re.sub(r"```[a-zA-Z0-9_-]*\n?", "", str(text or ""))
+    return text.replace("```", "").strip()
+
+
+def _object_slice(text: str) -> str:
+    """Primer objeto {...} completo, sin contar llaves dentro de textos."""
+    start = text.find("{")
+    while start != -1:
+        depth = 0
+        in_string = False
+        escaped = False
+        for index in range(start, len(text)):
+            char = text[index]
+            if in_string:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    in_string = False
+                continue
+            if char == '"':
+                in_string = True
+            elif char == "{":
+                depth += 1
+            elif char == "}":
+                depth -= 1
+                if depth == 0:
+                    return text[start : index + 1]
+        start = text.find("{", start + 1)
+    return ""
+
+
+def _repair_json(text: str) -> str:
+    """Arregla los errores típicos de los modelos chicos."""
+    text = (
+        text.replace("\u201c", '"')
+        .replace("\u201d", '"')
+        .replace("\u2018", "'")
+        .replace("\u2019", "'")
+    )
+    text = re.sub(r",(\s*[}\]])", r"\1", text)
+    # Saltos y tabuladores dentro de un texto rompen el JSON: pasan a espacio.
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", text)
+
+
 def json_object(raw: str) -> Dict[str, Any]:
-    """Parse a model answer, tolerating ```json fences and stray prose."""
-    text = str(raw or "").strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```[a-zA-Z]*\n?", "", text)
-        text = re.sub(r"\n?```$", "", text).strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end <= start:
+    """Parse a model answer, tolerating fences, reasoning, prose and small slips.
+
+    Un modelo puede devolver el JSON perfecto, o el JSON dentro de un bloque de
+    markdown, o su razonamiento antes del JSON, o una coma de más. Todos esos
+    casos se leen acá: un reintento por un carácter mal puesto es tiempo perdido.
+    """
+    text = _strip_fences(THINK_BLOCK_RE.sub("", str(raw or "")))
+    if not text:
         raise RuntimeError("El modelo no devolvió un objeto JSON.")
-    try:
-        data = json.loads(text[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"El modelo devolvió un JSON roto: {exc}") from exc
-    if not isinstance(data, dict):
-        raise RuntimeError("El modelo no devolvió un objeto JSON.")
-    return data
+    candidates = [text]
+    sliced = _object_slice(text)
+    if sliced:
+        candidates.append(sliced)
+    else:
+        start, end = text.find("{"), text.rfind("}")
+        if start != -1 and end > start:
+            candidates.append(text[start : end + 1])
+    for candidate in candidates:
+        for value in (candidate, _repair_json(candidate)):
+            try:
+                data = json.loads(value)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, dict):
+                return data
+            if isinstance(data, list):
+                # Algunos modelos devuelven la lista y no el objeto que la envuelve.
+                merged: Dict[str, Any] = {}
+                for item in data:
+                    if isinstance(item, dict):
+                        for key, entry in item.items():
+                            merged.setdefault(str(key), entry)
+                if merged:
+                    return merged
+    # Último recurso: un literal de Python con comillas simples o True/False.
+    for candidate in candidates:
+        literal = _repair_json(candidate)
+        literal = (
+            literal.replace("true", "True").replace("false", "False").replace("null", "None")
+        )
+        try:
+            data = ast.literal_eval(literal)
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            return data
+    raise RuntimeError("El modelo no devolvió un objeto JSON.")
 
 
 JSON_RETRY_NOTE = (
@@ -211,6 +296,10 @@ def chat_json(
         {"role": "user", "content": user},
     ]
     predict = max(64, int(max_tokens))
+    if REASONING_RE.search(str(model or "")):
+        # Un modelo que razona gasta tokens pensando antes de escribir el JSON;
+        # si el presupuesto se acaba, devuelve el razonamiento y el texto vacío.
+        predict = min(8000, max(predict * 3, 1600))
     last_error: Optional[Exception] = None
     for attempt in range(max(1, attempts)):
         payload: Dict[str, Any] = {
@@ -235,9 +324,16 @@ def chat_json(
                 time.sleep(1.0)
                 continue
         message = raw.get("message") or {}
-        content = message.get("content") if isinstance(message, dict) else ""
+        content = str(
+            (message.get("content") if isinstance(message, dict) else "") or ""
+        )
+        thinking = str(
+            (message.get("thinking") if isinstance(message, dict) else "") or ""
+        )
         try:
-            return json_object(str(content or ""))
+            # Los modelos que razonan (DeepSeek-R1) dejan el JSON en `content` y
+            # el razonamiento en `thinking`; si el texto vino vacío, se busca ahí.
+            return json_object(content.strip() or thinking)
         except RuntimeError as exc:
             last_error = exc
             if attempt + 1 >= attempts:

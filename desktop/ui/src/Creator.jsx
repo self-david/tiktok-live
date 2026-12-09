@@ -2,13 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 
 // Las historias sólo se leen con Supertonic: Kokoro queda fuera del creador.
 const STORY_ENGINE = "supertonic";
-const DEFAULT_PARTICIPANT = { name: "Narrador", voice: "F1", role: "narrador", personality: "" };
+const DEFAULT_PARTICIPANT = { name: "Narrador", voice: "F1", role: "narrador", gender: "femenino", personality: "", description: "" };
 const FALLBACK_VOICES = {
   supertonic: ["F1", "F2", "F3", "F4", "F5", "M1", "M2", "M3", "M4", "M5"],
 };
 // Mismo ritmo y mismo tope que usa el backend para pasar de minutos a escenas.
 const WORDS_PER_MINUTE = 145;
-const WORDS_PER_SCENE = 150;
+// Una escena ronda los dos minutos, como en el backend.
+const WORDS_PER_SCENE = 290;
 const MAX_SCENES = 40;
 const MAX_STORY_MINUTES = 40;
 
@@ -39,9 +40,9 @@ export default function Creator({ enginePort, engine }) {
     minutes: 3,
     title: "",
     description: "",
+    elements: "",
     prompt: "",
     category: "terror",
-    scenes: 3,
     orchestrator: "",
     model: "",
   });
@@ -60,6 +61,11 @@ export default function Creator({ enginePort, engine }) {
   const [catDraft, setCatDraft] = useState([]);
   const [catMsg, setCatMsg] = useState("");
   const [agentsOpen, setAgentsOpen] = useState(true);
+  const [testsOpen, setTestsOpen] = useState(false);
+  const [tests, setTests] = useState([]);
+  const [testRuns, setTestRuns] = useState({});
+  const [testBusy, setTestBusy] = useState("");
+  const [testsMsg, setTestsMsg] = useState("");
   const nextId = useRef(1);
   const clipRef = useRef(null);
 
@@ -143,21 +149,48 @@ export default function Creator({ enginePort, engine }) {
 
   const set = (key, value) => setForm((prev) => ({ ...prev, [key]: value }));
 
+  const voiceForGender = (gender, used) => {
+    const female = voiceOptions.filter((option) => /^F/i.test(option.value));
+    const male = voiceOptions.filter((option) => /^M/i.test(option.value));
+    const pool = gender === "masculino" ? (male.length ? male : voiceOptions) : (female.length ? female : voiceOptions);
+    const taken = new Set(used);
+    const free = pool.find((option) => !taken.has(option.value));
+    return (free || pool[0] || voiceOptions[0])?.value || "F1";
+  };
+
   const addParticipant = () => {
-    setParticipants((prev) => [
-      ...prev,
-      {
-        id: nextId.current++,
-        name: `Personaje ${prev.length}`,
-        voice: voiceOptions[0]?.value || "F1",
-        role: "personaje",
-        personality: "",
-      },
-    ]);
+    setParticipants((prev) => {
+      const used = prev.map((item) => item.voice);
+      const females = prev.filter((item) => (item.gender || "").startsWith("f")).length;
+      const males = prev.filter((item) => (item.gender || "").startsWith("m")).length;
+      const gender = females <= males ? "femenino" : "masculino";
+      return [
+        ...prev,
+        {
+          id: nextId.current++,
+          name: `Personaje ${prev.length}`,
+          voice: voiceForGender(gender, used),
+          role: "personaje",
+          gender,
+          personality: "",
+          description: "",
+        },
+      ];
+    });
   };
 
   const editParticipant = (id, key, value) =>
-    setParticipants((prev) => prev.map((item) => (item.id === id ? { ...item, [key]: value } : item)));
+    setParticipants((prev) => {
+      const used = prev.filter((item) => item.id !== id).map((item) => item.voice);
+      return prev.map((item) => {
+        if (item.id !== id) return item;
+        const next = { ...item, [key]: value };
+        if (key === "gender") {
+          next.voice = voiceForGender(value, used);
+        }
+        return next;
+      });
+    });
 
   const removeParticipant = (id) =>
     setParticipants((prev) => prev.filter((item) => item.id !== id));
@@ -209,6 +242,7 @@ export default function Creator({ enginePort, engine }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           idea: form.idea,
+          elements: form.elements,
           category: form.category,
           minutes: Number(form.minutes) || 3,
           orchestrator: form.orchestrator || status?.orchestrator || "",
@@ -223,9 +257,9 @@ export default function Creator({ enginePort, engine }) {
         ...prev,
         title: data.title || prev.title,
         description: data.description || prev.description,
+        elements: data.elements || prev.elements,
         prompt: data.prompt || prev.prompt,
         category: data.category || prev.category,
-        scenes: data.scenes || prev.scenes,
       }));
       setParticipants(
         (data.participants || []).map((item) => ({ ...item, id: nextId.current++ }))
@@ -244,8 +278,13 @@ export default function Creator({ enginePort, engine }) {
 
   const generate = async () => {
     setMsg("");
-    if (!form.description.trim() && !form.prompt.trim() && !form.idea.trim()) {
-      setMsg("Escribí una idea, una descripción o un prompt inicial.");
+    if (
+      !form.description.trim() &&
+      !form.prompt.trim() &&
+      !form.idea.trim() &&
+      !form.elements.trim()
+    ) {
+      setMsg("Escribí una idea, una descripción, un prompt inicial o los elementos principales.");
       return;
     }
     if (!participants.length) {
@@ -256,17 +295,20 @@ export default function Creator({ enginePort, engine }) {
       idea: form.idea,
       title: form.title,
       description: form.description,
+      elements: form.elements,
       prompt: form.prompt,
       category: form.category,
       minutes: Number(form.minutes) || 3,
-      scenes: Number(form.scenes) || 4,
+      scenes: scenesFor(Number(form.minutes) || 3),
       orchestrator: form.orchestrator || status?.orchestrator || "",
       model: form.model || status?.writer || status?.model || "",
-      participants: participants.map(({ name, voice, role, personality }) => ({
+      participants: participants.map(({ name, voice, role, personality, description, gender }) => ({
         name,
         voice,
         role,
-        personality,
+        personality: personality || description || "",
+        description: description || personality || "",
+        gender: gender || "",
       })),
     };
     try {
@@ -325,6 +367,49 @@ export default function Creator({ enginePort, engine }) {
       loadItems();
     } catch {
       setMsg("No se pudo borrar la historia.");
+    }
+  };
+
+  // Cada test corre solo cuando se lo pide: el modal guarda el último resultado.
+  const openTests = async () => {
+    setTestsOpen(true);
+    setTestsMsg("");
+    try {
+      const response = await fetch(`${api}/api/stories/tests`, { cache: "no-store" });
+      const data = await response.json();
+      setTests(data.tests || []);
+      setTestRuns((prev) => {
+        const next = { ...prev };
+        for (const item of data.tests || []) {
+          if (item.result) next[item.id] = item.result;
+        }
+        return next;
+      });
+    } catch {
+      setTestsMsg("El motor local no responde.");
+    }
+  };
+
+  const runOneTest = async (id) => {
+    if (testBusy) return;
+    setTestBusy(id);
+    setTestsMsg("");
+    try {
+      const response = await fetch(`${api}/api/stories/tests/run`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setTestsMsg(data.error || "No se pudo ejecutar la prueba.");
+        return;
+      }
+      setTestRuns((prev) => ({ ...prev, [id]: data.result }));
+    } catch {
+      setTestsMsg("El motor local no responde.");
+    } finally {
+      setTestBusy("");
     }
   };
 
@@ -513,18 +598,16 @@ export default function Creator({ enginePort, engine }) {
           </label>
 
           <label className="field">
-            <span className="field__label">Escenas</span>
-            <input
-              className="input"
-              type="number"
-              min="1"
-              max={MAX_SCENES}
-              value={form.scenes}
-              onChange={(event) => set("scenes", event.target.value)}
+            <span className="field__label">Elementos principales</span>
+            <textarea
+              className="input ai-textarea"
+              value={form.elements}
+              placeholder="Todo ocurre en un bosque; el suceso principal fue a medianoche; el objeto clave es una linterna."
+              onChange={(event) => set("elements", event.target.value)}
             />
             <span className="hint">
-              Cada escena pasa por guion, revisión de narrativa y de personajes. Con
-              {` ${scenesFor(form.minutes)} `}escenas se cubren los minutos pedidos.
+              Hechos base del mundo (escenario, hora, objeto clave). La duración
+              genera {scenesFor(form.minutes)} escenas.
             </span>
           </label>
 
@@ -590,6 +673,14 @@ export default function Creator({ enginePort, engine }) {
               />
               <select
                 className="input"
+                value={item.gender || ""}
+                onChange={(event) => editParticipant(item.id, "gender", event.target.value)}
+              >
+                <option value="femenino">Femenino</option>
+                <option value="masculino">Masculino</option>
+              </select>
+              <select
+                className="input"
                 value={item.voice}
                 onChange={(event) => editParticipant(item.id, "voice", event.target.value)}
               >
@@ -607,6 +698,12 @@ export default function Creator({ enginePort, engine }) {
                 <option value="narrador">Narrador</option>
                 <option value="personaje">Personaje</option>
               </select>
+              <input
+                className="input"
+                value={item.description || item.personality || ""}
+                placeholder="Descripción del personaje"
+                onChange={(event) => editParticipant(item.id, "description", event.target.value)}
+              />
               <button
                 className="icon-btn"
                 title="Escuchar esta voz"
@@ -647,6 +744,9 @@ export default function Creator({ enginePort, engine }) {
               </p>
             </div>
             <div className="actions">
+              <button className="btn btn--ghost btn--sm" onClick={openTests}>
+                Tests
+              </button>
               <span className={`pill pill--sm ${running ? "pill--pending" : "pill--idle"}`}>
                 {running ? `${status?.percent || 0}%` : status?.step === "error" ? "Error" : "En espera"}
               </span>
@@ -854,6 +954,91 @@ export default function Creator({ enginePort, engine }) {
         </div>
       )}
 
+      {testsOpen && (
+        <div
+          className="modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Tests del creador"
+          onClick={() => setTestsOpen(false)}
+        >
+          <div className="modal__panel" onClick={(event) => event.stopPropagation()}>
+            <div className="modal__head">
+              <div>
+                <h2>Tests del creador</h2>
+                <p className="hint">
+                  Cada botón ejecuta una prueba y muestra el resultado, el tiempo, los
+                  modelos y los prompts usados.
+                </p>
+              </div>
+              <button className="btn btn--ghost btn--sm" onClick={() => setTestsOpen(false)}>
+                Cerrar
+              </button>
+            </div>
+
+            <div className="modal__body">
+              {testsMsg && <div className="banner banner--bad">{testsMsg}</div>}
+              {tests.length === 0 && <p className="hint">Cargando el catálogo…</p>}
+              {tests.map((item) => {
+                const run = testRuns[item.id];
+                const busy = testBusy === item.id;
+                return (
+                  <div className="story-test" key={item.id}>
+                    <div className="story-test__head">
+                      <div>
+                        <strong>{item.label}</strong>
+                        <span className="hint">
+                          {item.kind} ·{" "}
+                          {item.models.length ? item.models.join(" + ") : "sin modelo"} · prompt{" "}
+                          {item.prompt}
+                        </span>
+                      </div>
+                      <div className="actions">
+                        {run && (
+                          <span
+                            className={`pill pill--sm ${run.ok ? "pill--ok" : "pill--bad"}`}
+                          >
+                            {run.ok ? "OK" : "Falla"}
+                          </span>
+                        )}
+                        <button
+                          className="btn btn--primary btn--sm"
+                          onClick={() => runOneTest(item.id)}
+                          disabled={Boolean(testBusy)}
+                        >
+                          {busy ? "Ejecutando…" : "Ejecutar"}
+                        </button>
+                      </div>
+                    </div>
+                    <p className="hint">{item.detail}</p>
+                    {run && (
+                      <div className="story-test__result">
+                        <span className="hint">
+                          {shortDate(run.checked_at)} · {(run.ms / 1000).toFixed(1)} s ·{" "}
+                          {(run.calls || []).length} llamada(s)
+                        </span>
+                        {run.error ? (
+                          <p className="story-test__error">{run.error}</p>
+                        ) : (
+                          <p>{run.output}</p>
+                        )}
+                        {(run.calls || []).map((call, index) => (
+                          <div className="story-test__call" key={`${item.id}-call-${index}`}>
+                            <span className="tag">{call.model || "sin modelo"}</span>
+                            <span className="hint">{call.ms} ms</span>
+                            <p className="hint hint--mono">{call.prompt}</p>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
       {story && (
         <div
           className="modal"
@@ -887,6 +1072,10 @@ export default function Creator({ enginePort, engine }) {
                 <div className="story-info__row">
                   <span>Descripción</span>
                   <span>{story.description || "—"}</span>
+                </div>
+                <div className="story-info__row">
+                  <span>Elementos principales</span>
+                  <span>{story.elements || "—"}</span>
                 </div>
                 <div className="story-info__row">
                   <span>Prompt inicial</span>

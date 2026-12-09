@@ -29,6 +29,19 @@ except ImportError:  # PyInstaller / direct script mode
 
 SAMPLE_TEXT = "Hola, soy la voz del co-host. ¿Qué se cocina hoy en el LIVE?"
 
+
+def _clip(text: Any, limit: int) -> str:
+    """Corta en el final de una frase: cortar a mitad suena como un error."""
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit]
+    for mark in (". ", "! ", "? ", "… ", "; "):
+        position = cut.rfind(mark)
+        if position > limit * 0.4:
+            return cut[: position + 1].strip()
+    return cut.rsplit(" ", 1)[0].strip()
+
 MODELS: Dict[str, Dict[str, Any]] = {
     "kokoro": {
         "label": "Kokoro-82M",
@@ -307,7 +320,9 @@ class TTSService:
     def synthesize_file(self, text: str, raw_tts: Any = None) -> Path:
         """Synchronous synthesis for background jobs (story audio, exports)."""
         conf = normalize_tts(raw_tts if isinstance(raw_tts, dict) else self.settings)
-        clean = " ".join(str(text or "").split())[:600]
+        # Un párrafo entero puede pasar los 600 caracteres: cortarlo perdería el
+        # final de la escena, así que el límite es más alto y respeta la frase.
+        clean = _clip(text, 1600)
         if not clean:
             raise RuntimeError("La línea está vacía.")
         path, _ = self._synthesize(clean, conf)

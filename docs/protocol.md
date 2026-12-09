@@ -38,7 +38,10 @@ HTTP:
 - `POST /api/tts/test` body `{ tts, text? }` → genera un WAV de prueba y devuelve su URL
 - `GET /api/tts/audio/<archivo>.wav` → audio sintetizado (se borra a los 10 minutos)
 - `GET /api/stories/status` → estado del creador: categorías, progreso (`step`, `label`, `percent`, `retries`), audio (`audio`), log de agentes y carpeta
-- `POST /api/stories/create` body `{ title?, description, prompt, category, scenes, model?, participants: [{name, voice, role, personality}] }` → inicia la generación en segundo plano
+- `POST /api/stories/plan` body `{ idea, elements?, category, minutes, orchestrator? }` → devuelve el borrador completo (título, descripción, elementos, prompt, escenas y participantes) sin escribir la historia
+- `GET /api/stories/tests` → catálogo de pruebas del creador, con el último resultado de cada una
+- `POST /api/stories/tests/run` body `{ id }` → ejecuta una prueba y devuelve su resultado (tiempos, salida y errores)
+- `POST /api/stories/create` body `{ title?, description, prompt, elements?, category, minutes, model?, participants: [{name, voice, role, description?, gender?}] }` → inicia la generación en segundo plano
 - `POST /api/stories/categories` body `{ categories: [{id, label, brief, prompt}] }` → guarda las categorías (y su system prompt); devuelve la lista normalizada
 - `POST /api/stories/<id>/audio` → sintetiza todas las líneas de la historia en un solo WAV (en segundo plano; el progreso sale en `audio` de `/api/stories/status`)
 - `GET /api/stories/audio/<archivo>.wav` → audio de una historia; con `?download=1` se descarga como archivo (`Content-Disposition: attachment`)
@@ -80,10 +83,11 @@ Each story is written to `%APPDATA%/TikTokLiveDesktop/stories/<fecha>-<slug>.jso
   "category": "terror",
   "category_label": "Terror",
   "description": "...",
+  "elements": "...",
   "prompt": "...",
   "premise": "...",
-  "characters": [{ "nombre": "...", "rol": "...", "descripcion": "..." }],
-  "participants": [{ "name": "Narradora", "voice": "ef_dora", "role": "narrador", "personality": "..." }],
+  "characters": [{ "nombre": "...", "genero": "femenino|masculino", "rol": "...", "descripcion": "..." }],
+  "participants": [{ "name": "Narradora", "voice": "F1", "role": "narrador", "description": "...", "gender": "femenino" }],
   "scenes": [
     {
       "number": 1,

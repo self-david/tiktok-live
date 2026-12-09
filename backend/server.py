@@ -355,6 +355,21 @@ def create_app() -> FastAPI:
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
+    @app.get("/api/stories/tests")
+    async def stories_tests() -> JSONResponse:
+        """Catálogo de pruebas del creador, con el último resultado de cada una."""
+        return JSONResponse({"ok": True, "tests": await asyncio.to_thread(stories.tests)})
+
+    @app.post("/api/stories/tests/run")
+    async def stories_test_run(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            result = await asyncio.to_thread(
+                stories.run_test, str(payload.get("id") or "")
+            )
+            return JSONResponse({"ok": True, "result": result})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
     @app.post("/api/stories/create")
     async def stories_create(payload: Dict[str, Any]) -> JSONResponse:
         try:
