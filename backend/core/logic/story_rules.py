@@ -326,6 +326,84 @@ STORY_TEMPLATES: List[Dict[str, Any]] = [
             "firmando la confesión o huyendo, y con la consecuencia visible."
         ),
     },
+    {
+        "id": "mensaje-de-voz",
+        "label": "El mensaje de voz",
+        "category": "terror",
+        "minutes": 1,
+        "idea": (
+            "Una mujer escucha en su contestador un mensaje que ella misma va a "
+            "dejar mañana."
+        ),
+        "description": (
+            "Cada noche el contestador tiene un mensaje nuevo con su voz y un ruido "
+            "de fondo que reconoce. El último mensaje le dice dónde está el cuerpo. "
+            "Cuando revisa la grabadora, la cinta está vacía y la puerta de calle "
+            "quedó abierta."
+        ),
+        "elements": (
+            "Departamento chico; madrugada; contestador con cinta y una llave en la "
+            "puerta. Personajes: la mujer (femenino, 33 años)."
+        ),
+        "prompt": (
+            "Narrá en primera persona. El miedo crece con cada mensaje y con la "
+            "certeza de que ella todavía no lo grabó. Cerrá con la cinta vacía y la "
+            "puerta abierta."
+        ),
+    },
+    {
+        "id": "casa-que-no-estaba",
+        "label": "La casa que no estaba",
+        "category": "misterio",
+        "minutes": 10,
+        "idea": (
+            "Un topógrafo encuentra una casa que no figura en ningún plano y que "
+            "aparece en fotos de tres décadas distintas."
+        ),
+        "description": (
+            "El topógrafo mide el terreno para una ruta y la casa aparece en el "
+            "medio. Los vecinos dicen que siempre estuvo, pero los planos dicen que "
+            "no. Adentro hay tres pistas: un calendario de 1987, una foto de la ruta "
+            "terminada y una carta dirigida a él. La investigación lo lleva a un "
+            "expediente que él mismo firmó."
+        ),
+        "elements": (
+            "Campo y ruta en construcción; atardecer; planos, calendario de 1987 y "
+            "una carta. Personajes: el topógrafo (masculino, 44 años), una vecina "
+            "(femenino, 70 años) y el jefe de obra (masculino, 55 años)."
+        ),
+        "prompt": (
+            "Narrá en primera persona y en orden. Sembrá las tres pistas en la "
+            "primera mitad y resolvé con una explicación que use esas mismas pistas. "
+            "El culpable aparece antes del final."
+        ),
+    },
+    {
+        "id": "favor-de-las-dos",
+        "label": "El favor de las 2 a.m.",
+        "category": "reddit",
+        "minutes": 1,
+        "idea": (
+            "Un hombre acepta cuidar el perro de su vecino y descubre que el perro "
+            "no existe."
+        ),
+        "description": (
+            "El vecino le deja la llave y una lista de cuidados. A las dos de la "
+            "mañana suena el timbre y el perro ladra adentro. Cuando entra, el plato "
+            "está lleno y la correa mojada. El vecino vuelve al día siguiente y le "
+            "agradece por algo que él no hizo."
+        ),
+        "elements": (
+            "Departamento; dos de la mañana; una llave, un plato de comida y una "
+            "correa mojada. Personajes: el narrador (masculino, 38 años) y el vecino "
+            "(masculino, 66 años)."
+        ),
+        "prompt": (
+            "Escribí como una confesión de foro: qué aceptó, qué escuchó y qué "
+            "decidió contar. El giro final: él dejó la puerta abierta y el perro "
+            "entró desde la calle."
+        ),
+    },
 ]
 
 

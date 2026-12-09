@@ -2120,6 +2120,22 @@ class StoryService:
                     ),
                 }
             )
+        # Cada plantilla se puede correr entera desde los tests: así se ve si el
+        # brief, la categoría y la duración producen una historia completa.
+        for template in STORY_TEMPLATES:
+            items.append(
+                {
+                    "id": f"plantilla-{template['id']}",
+                    "label": f"Plantilla · {template['label']}",
+                    "kind": "completo",
+                    "models": [planner, writer],
+                    "prompt": "todos",
+                    "detail": (
+                        f"{template['minutes']} min · {template['category']} · "
+                        "historia completa desde la plantilla."
+                    ),
+                }
+            )
         for item in items:
             item["result"] = self._test_results.get(item["id"])
         return items
@@ -2518,19 +2534,8 @@ class StoryService:
             raise RuntimeError(f"Resumen vacío o demasiado largo: {summary[:200]}")
         return summary
 
-    def _test_story(self, minutes: float = 1.0, category: str = "terror") -> str:
-        payload = {
-            "idea": "Una farera descubre que el faro se apaga solo cada noche.",
-            "description": (
-                "Cada noche el faro se apaga once minutos. Ana encuentra una linterna "
-                "ajena y una voz que la llama por su nombre desde el agua."
-            ),
-            "prompt": "Narrá en primera persona y cerrá con una revelación concreta.",
-            "category": category,
-            "minutes": minutes,
-            "scenes": _scenes_for(minutes),
-            "participants": self._test_request()["participants"],
-        }
+    def _story_test(self, payload: Dict[str, Any]) -> str:
+        """Corre el pipeline entero en una carpeta temporal y valida el resultado."""
         folder = Path(tempfile.mkdtemp(prefix="story-test-"))
         try:
             service = StoryService(folder, ai=self.ai, categories_path=None, tts=None)
@@ -2565,6 +2570,39 @@ class StoryService:
             )
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+    def _test_story(self, minutes: float = 1.0, category: str = "terror") -> str:
+        payload = {
+            "idea": "Una farera descubre que el faro se apaga solo cada noche.",
+            "description": (
+                "Cada noche el faro se apaga once minutos. Ana encuentra una linterna "
+                "ajena y una voz que la llama por su nombre desde el agua."
+            ),
+            "prompt": "Narrá en primera persona y cerrá con una revelación concreta.",
+            "category": category,
+            "minutes": minutes,
+            "scenes": _scenes_for(minutes),
+            "participants": self._test_request()["participants"],
+        }
+        return self._story_test(payload)
+
+    def _test_template(self, template_id: str) -> str:
+        template = next(
+            (item for item in STORY_TEMPLATES if item["id"] == template_id), None
+        )
+        if template is None:
+            raise ValueError("Plantilla desconocida.")
+        payload = {
+            "idea": template["idea"],
+            "description": template["description"],
+            "elements": template["elements"],
+            "prompt": template["prompt"],
+            "category": template["category"],
+            "minutes": template["minutes"],
+            "scenes": _scenes_for(template["minutes"]),
+            "participants": self._test_request()["participants"],
+        }
+        return self._story_test(payload)
 
     def run_test(self, test_id: str) -> Dict[str, Any]:
         """Ejecuta una prueba y guarda el resultado con tiempos y prompts."""
@@ -2636,6 +2674,8 @@ class StoryService:
                     output = self._test_categorias()
                 elif clean == "plantillas":
                     output = self._test_plantillas()
+                elif clean.startswith("plantilla-"):
+                    output = self._test_template(clean[10:])
                 elif clean == "estructura":
                     output = self._test_estructura()
                 elif clean.startswith("historia-"):
