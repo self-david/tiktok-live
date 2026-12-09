@@ -276,6 +276,68 @@ export default function Creator({ enginePort, engine }) {
     }
   };
 
+  // Plantillas: cargan el brief completo y se pueden ejecutar sin escribir nada.
+  const loadTemplate = (item) => {
+    setForm((prev) => ({
+      ...prev,
+      idea: item.idea,
+      title: "",
+      description: item.description,
+      elements: item.elements,
+      prompt: item.prompt,
+      category: item.category,
+      minutes: item.minutes,
+    }));
+    setParticipants([{ ...DEFAULT_PARTICIPANT, id: nextId.current++ }]);
+    setMsg("");
+    setPlanMsg(
+      `Plantilla «${item.label}» cargada. Revisala y generá el borrador o la historia.`
+    );
+  };
+
+  const runTemplate = async (item) => {
+    if (running) return;
+    loadTemplate(item);
+    const body = {
+      idea: item.idea,
+      title: "",
+      description: item.description,
+      elements: item.elements,
+      prompt: item.prompt,
+      category: item.category,
+      minutes: item.minutes,
+      scenes: scenesFor(item.minutes),
+      orchestrator: form.orchestrator || status?.orchestrator || "",
+      model: form.model || status?.writer || status?.model || "",
+      participants: [
+        {
+          name: DEFAULT_PARTICIPANT.name,
+          voice: DEFAULT_PARTICIPANT.voice,
+          role: DEFAULT_PARTICIPANT.role,
+          gender: DEFAULT_PARTICIPANT.gender,
+          personality: "",
+          description: "",
+        },
+      ],
+    };
+    try {
+      const response = await fetch(`${api}/api/stories/create`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setMsg(data.error || "No se pudo iniciar la historia.");
+        return;
+      }
+      setStatus(data);
+      setStory(null);
+    } catch {
+      setMsg("El motor local no responde.");
+    }
+  };
+
   const generate = async () => {
     setMsg("");
     if (
@@ -805,6 +867,52 @@ export default function Creator({ enginePort, engine }) {
               {status?.dir && <p className="hint hint--mono">{status.dir}</p>}
             </>
           )}
+        </section>
+
+        <section className="card">
+          <div className="card__head">
+            <div>
+              <h2>Plantillas de historias</h2>
+              <p className="hint">
+                Historias completas para ejecutar y comparar. Cargá una para revisarla
+                o generá la historia con los modelos elegidos.
+              </p>
+            </div>
+          </div>
+
+          {(status?.templates || []).length === 0 && (
+            <p className="hint">El motor todavía no devolvió plantillas.</p>
+          )}
+          <div className="story-grid">
+            {(status?.templates || []).map((item) => (
+              <div className="story-row" key={item.id}>
+                <div>
+                  <strong>{item.label}</strong>
+                  <span className="hint">
+                    {item.category_label || item.category} · {item.minutes} min ·{" "}
+                    {scenesFor(item.minutes)} escenas
+                  </span>
+                  <span className="hint">{item.idea}</span>
+                </div>
+                <div className="actions">
+                  <button
+                    className="btn btn--ghost btn--sm"
+                    onClick={() => loadTemplate(item)}
+                    disabled={running}
+                  >
+                    Cargar
+                  </button>
+                  <button
+                    className="btn btn--primary btn--sm"
+                    onClick={() => runTemplate(item)}
+                    disabled={running}
+                  >
+                    Generar
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
         </section>
 
         <section className="card">
