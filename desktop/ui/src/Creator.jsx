@@ -462,8 +462,8 @@ export default function Creator({ enginePort, engine }) {
   };
 
   return (
-    <main className="grid">
-      <div className="col">
+    <main className="grid grid--creator">
+      <div className="col col--form">
         <section className="card">
           <div className="card__head">
             <div>
@@ -734,7 +734,7 @@ export default function Creator({ enginePort, engine }) {
         </section>
       </div>
 
-      <div className="col">
+      <div className="col col--split">
         <section className="card">
           <div className="card__head">
             <div>
@@ -821,7 +821,8 @@ export default function Creator({ enginePort, engine }) {
           </div>
 
           {items.length === 0 && <p className="hint">Todavía no hay historias.</p>}
-          {items.map((item) => (
+          <div className="story-grid">
+            {items.map((item) => (
             <div
               className="story-row story-row--click"
               key={item.id}
@@ -865,7 +866,8 @@ export default function Creator({ enginePort, engine }) {
                 </button>
               </div>
             </div>
-          ))}
+            ))}
+          </div>
         </section>
       </div>
 

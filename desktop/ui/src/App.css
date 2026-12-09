@@ -135,6 +135,15 @@ body {
 .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .col--wide { grid-column: 1 / -1; }
 
+/* Creador: historia nueva y equipo a la derecha; historias guardadas a la izquierda. */
+.grid--creator {
+  grid-template-columns: minmax(0, 0.95fr) minmax(0, 1.05fr);
+}
+.grid--creator .col--form { grid-column: 2; grid-row: 1; }
+.grid--creator .col--split { display: contents; }
+.grid--creator .col--split > .card:first-child { grid-column: 2; grid-row: 2; }
+.grid--creator .col--split > .card:last-child { grid-column: 1; grid-row: 1 / span 2; align-self: start; }
+
 /* ------------------------------------------------------------------- cards */
 .card {
   background: var(--surface);
@@ -684,6 +693,20 @@ select.input { cursor: pointer; }
   color: var(--muted);
 }
 
+.story-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+}
+.story-grid .story-row {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 0;
+  height: 100%;
+}
+.story-grid .story-row .actions { width: 100%; }
+
 .story-row {
   display: flex;
   align-items: center;
@@ -806,6 +829,11 @@ select.input { cursor: pointer; }
 @media (max-width: 980px) {
   .grid { grid-template-columns: 1fr; }
   .col--wide { grid-column: auto; }
+  .grid--creator { grid-template-columns: 1fr; }
+  .grid--creator .col--form,
+  .grid--creator .col--split > .card:first-child,
+  .grid--creator .col--split > .card:last-child { grid-column: auto; grid-row: auto; }
+  .grid--creator .col--split { display: flex; flex-direction: column; gap: 16px; }
   .app { padding: 20px 16px 28px; }
   .topbar { flex-wrap: wrap; }
   .nav { order: 3; width: 100%; justify-content: center; }
@@ -814,6 +842,7 @@ select.input { cursor: pointer; }
 
 @media (max-width: 720px) {
   .story-participant { grid-template-columns: 1fr; }
+  .story-grid { grid-template-columns: 1fr; }
   .story-draft__row { grid-template-columns: 1fr; }
   .modal { padding: 10px; }
   .modal__panel { max-height: 92vh; }
