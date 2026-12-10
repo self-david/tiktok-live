@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { invoke } from "@tauri-apps/api/core";
 import Creator from "./Creator";
+import Roblox from "./Roblox";
+import Assets from "./Assets";
 import Settings from "./Settings";
 import "./App.css";
 
@@ -596,6 +598,18 @@ export default function App() {
             Creador
           </button>
           <button
+            className={`nav__btn ${view === "roblox" ? "nav__btn--active" : ""}`}
+            onClick={() => setView("roblox")}
+          >
+            Roblox
+          </button>
+          <button
+            className={`nav__btn ${view === "assets" ? "nav__btn--active" : ""}`}
+            onClick={() => setView("assets")}
+          >
+            Assets
+          </button>
+          <button
             className={`nav__btn ${view === "settings" ? "nav__btn--active" : ""}`}
             onClick={() => setView("settings")}
           >
@@ -895,6 +909,10 @@ export default function App() {
       </main>
       ) : view === "creator" ? (
         <Creator enginePort={enginePort} engine={engine} />
+      ) : view === "roblox" ? (
+        <Roblox enginePort={enginePort} engine={engine} />
+      ) : view === "assets" ? (
+        <Assets enginePort={enginePort} engine={engine} />
       ) : (
         <Settings
           settings={settings}

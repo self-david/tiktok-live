@@ -1,0 +1,1247 @@
+{
+ "_doc": "Words a line can name that MUST be visibly staged in that beat (user rule 2026-11-19: the picture shows what the narrator says). Each entry: words (forms that trigger it), need (ANY one of these satisfies it; 'a+b' = both). Evidence: set:<set>, prop:<name> (a plan prop with that name), model:<name> (a prop with a real model, not a box), held:<item> (do hold/selfie/photo), verb:<verb>, creature:<style> (turkeys entry), bus, crowd (followers block or 6+ extras). Add words as new stories need them. A beat may waive one with \"not_shown\": {\"word\": \"why\"}; check prints every waiver for the user.",
+ "entries": [
+  {
+   "words": [
+    "controller",
+    "controllers",
+    "control",
+    "mando",
+    "joystick"
+   ],
+   "need": [
+    "held:controller"
+   ]
+  },
+  {
+   "words": [
+    "phone",
+    "phones",
+    "selfie",
+    "selfies",
+    "telefono",
+    "celular",
+    "movil",
+    "celu"
+   ],
+   "need": [
+    "held:phone"
+   ]
+  },
+  {
+   "words": [
+    "camera",
+    "camara"
+   ],
+   "need": [
+    "held:camera"
+   ]
+  },
+  {
+   "words": [
+    "pizza",
+    "porcion"
+   ],
+   "need": [
+    "held:pizza",
+    "prop:pizza",
+    "held:pizza_box",
+    "prop:pizza_box",
+    "held:pizza_box_open",
+    "prop:pizza_box_open",
+    "held:pizza_slice",
+    "set:maze_exit"
+   ]
+  },
+  {
+   "words": [
+    "skateboard",
+    "skateboards",
+    "patineta",
+    "skate"
+   ],
+   "need": [
+    "held:skateboard",
+    "prop:skateboard"
+   ]
+  },
+  {
+   "words": [
+    "soda",
+    "sodas",
+    "drink",
+    "gaseosa",
+    "refresco",
+    "bebida",
+    "lata"
+   ],
+   "need": [
+    "held:soda",
+    "prop:soda"
+   ]
+  },
+  {
+   "words": [
+    "homework",
+    "notebook",
+    "tarea",
+    "cuaderno",
+    "carpeta"
+   ],
+   "need": [
+    "prop:homework",
+    "held:homework"
+   ]
+  },
+  {
+   "words": [
+    "knife",
+    "cuchillo"
+   ],
+   "need": [
+    "held:knife",
+    "prop:knife"
+   ]
+  },
+  {
+   "words": [
+    "coffee",
+    "mug",
+    "cafe",
+    "taza"
+   ],
+   "need": [
+    "held:mug",
+    "prop:mug"
+   ]
+  },
+  {
+   "words": [
+    "lamp",
+    "lampara"
+   ],
+   "need": [
+    "prop:lamp"
+   ]
+  },
+  {
+   "words": [
+    "mud",
+    "muddy",
+    "barro",
+    "lodo",
+    "embarrado"
+   ],
+   "need": [
+    "prop:mud"
+   ]
+  },
+  {
+   "words": [
+    "cookie",
+    "cookies",
+    "galleta",
+    "galletas",
+    "galletita",
+    "galletitas"
+   ],
+   "need": [
+    "prop:cookie jar",
+    "prop:cookies",
+    "held:cookie"
+   ]
+  },
+  {
+   "words": [
+    "plate",
+    "plates",
+    "plato",
+    "platos"
+   ],
+   "need": [
+    "prop:plates",
+    "set:dining_room"
+   ]
+  },
+  {
+   "words": [
+    "remote",
+    "remoto"
+   ],
+   "need": [
+    "prop:remote",
+    "held:remote"
+   ]
+  },
+  {
+   "words": [
+    "bike",
+    "bicycle",
+    "bici",
+    "bicicleta"
+   ],
+   "need": [
+    "prop:bike",
+    "verb:ride"
+   ]
+  },
+  {
+   "words": [
+    "toothbrush",
+    "teeth",
+    "cepillo",
+    "dientes"
+   ],
+   "need": [
+    "held:toothbrush"
+   ]
+  },
+  {
+   "words": [
+    "ticket",
+    "tickets",
+    "boleto",
+    "boletos",
+    "entradas"
+   ],
+   "need": [
+    "held:ticket",
+    "prop:ticket"
+   ]
+  },
+  {
+   "words": [
+    "tray",
+    "trays",
+    "bandeja",
+    "bandejas"
+   ],
+   "need": [
+    "prop:tray",
+    "held:tray",
+    "set:cafeteria"
+   ]
+  },
+  {
+   "words": [
+    "lunch",
+    "almuerzo",
+    "lonche"
+   ],
+   "need": [
+    "set:cafeteria",
+    "prop:lunch",
+    "held:lunch",
+    "held:tray"
+   ]
+  },
+  {
+   "words": [
+    "door",
+    "puerta",
+    "puertas"
+   ],
+   "need": [
+    "prop:door",
+    "verb:open_door",
+    "set:school_hall",
+    "set:bedroom",
+    "set:maze_deadend",
+    "set:maze_exit",
+    "prop:door_leaf"
+   ]
+  },
+  {
+   "words": [
+    "nest",
+    "nido"
+   ],
+   "need": [
+    "prop:nest"
+   ]
+  },
+  {
+   "words": [
+    "ham",
+    "jamon"
+   ],
+   "need": [
+    "set:dining_room"
+   ]
+  },
+  {
+   "words": [
+    "turkey",
+    "turkeys",
+    "gobble",
+    "pavo",
+    "pavos"
+   ],
+   "need": [
+    "creature:turkey",
+    "set:dining_room"
+   ]
+  },
+  {
+   "words": [
+    "pigeon",
+    "pigeons",
+    "paloma",
+    "palomas"
+   ],
+   "need": [
+    "creature:pigeon"
+   ]
+  },
+  {
+   "words": [
+    "bus",
+    "autobus",
+    "colectivo",
+    "micro",
+    "camion"
+   ],
+   "need": [
+    "bus",
+    "prop:bus"
+   ]
+  },
+  {
+   "words": [
+    "desk",
+    "escritorio"
+   ],
+   "need": [
+    "set:bedroom",
+    "prop:desk"
+   ]
+  },
+  {
+   "words": [
+    "bed",
+    "cama"
+   ],
+   "need": [
+    "set:bedroom"
+   ]
+  },
+  {
+   "words": [
+    "mirror",
+    "espejo"
+   ],
+   "need": [
+    "set:bedroom",
+    "prop:mirror"
+   ]
+  },
+  {
+   "words": [
+    "night-lights",
+    "night-light",
+    "nightlight",
+    "velador",
+    "lamparita"
+   ],
+   "need": [
+    "prop:night-lights"
+   ]
+  },
+  {
+   "words": [
+    "swing",
+    "swings",
+    "columpio",
+    "columpios",
+    "hamaca",
+    "hamacas"
+   ],
+   "need": [
+    "prop:swing",
+    "verb:swing"
+   ]
+  },
+  {
+   "words": [
+    "bleachers",
+    "gradas",
+    "tribuna"
+   ],
+   "need": [
+    "prop:bleachers"
+   ]
+  },
+  {
+   "words": [
+    "stairs",
+    "steps",
+    "staircase",
+    "escalera",
+    "escaleras",
+    "escalones"
+   ],
+   "need": [
+    "prop:stairs"
+   ]
+  },
+  {
+   "words": [
+    "table",
+    "mesa"
+   ],
+   "need": [
+    "set:dining_room",
+    "set:cafeteria",
+    "prop:table"
+   ]
+  },
+  {
+   "words": [
+    "bathroom",
+    "toilet",
+    "bano",
+    "inodoro"
+   ],
+   "need": [
+    "set:bathroom"
+   ]
+  },
+  {
+   "words": [
+    "kitchen",
+    "cocina"
+   ],
+   "need": [
+    "set:dining_room",
+    "set:kitchen"
+   ]
+  },
+  {
+   "words": [
+    "classroom",
+    "class",
+    "aula",
+    "salon"
+   ],
+   "need": [
+    "set:classroom",
+    "set:school_hall"
+   ]
+  },
+  {
+   "words": [
+    "lawn",
+    "yard",
+    "jardin",
+    "cesped",
+    "patio"
+   ],
+   "need": [
+    "set:driveway"
+   ]
+  },
+  {
+   "words": [
+    "cafeteria",
+    "comedor",
+    "cantina"
+   ],
+   "need": [
+    "set:cafeteria"
+   ]
+  },
+  {
+   "words": [
+    "hallway",
+    "hall",
+    "halls",
+    "pasillo",
+    "pasillos",
+    "lockers",
+    "casilleros"
+   ],
+   "need": [
+    "set:school_hall",
+    "set:school_hall_night",
+    "set:maze_hall",
+    "set:maze_deadend"
+   ]
+  },
+  {
+   "words": [
+    "bedroom",
+    "room",
+    "cuarto",
+    "habitacion",
+    "dormitorio",
+    "pieza"
+   ],
+   "need": [
+    "set:bedroom"
+   ]
+  },
+  {
+   "words": [
+    "park",
+    "playground",
+    "recess",
+    "parque",
+    "plaza"
+   ],
+   "need": [
+    "set:park",
+    "set:playground"
+   ]
+  },
+  {
+   "words": [
+    "sidewalk",
+    "street",
+    "road",
+    "vereda",
+    "calle",
+    "banqueta",
+    "acera"
+   ],
+   "need": [
+    "set:school_front",
+    "set:driveway"
+   ]
+  },
+  {
+   "words": [
+    "driveway",
+    "house",
+    "home",
+    "casa",
+    "entrada",
+    "cochera"
+   ],
+   "need": [
+    "set:driveway",
+    "set:bedroom",
+    "set:dining_room"
+   ]
+  },
+  {
+   "words": [
+    "bench",
+    "banco",
+    "banca"
+   ],
+   "need": [
+    "set:park",
+    "set:school_front",
+    "prop:bench"
+   ]
+  },
+  {
+   "words": [
+    "slide",
+    "tobogan",
+    "resbaladilla"
+   ],
+   "need": [
+    "prop:slide",
+    "verb:slide_down"
+   ]
+  },
+  {
+   "words": [
+    "sit",
+    "sat",
+    "sitting",
+    "seat",
+    "seated",
+    "sento",
+    "sentado",
+    "sentada",
+    "sentarse",
+    "sienta"
+   ],
+   "need": [
+    "verb:sit"
+   ]
+  },
+  {
+   "words": [
+    "sleep",
+    "slept",
+    "sleeping",
+    "asleep",
+    "durmio",
+    "dormido",
+    "dormida",
+    "duerme",
+    "dormir"
+   ],
+   "need": [
+    "verb:sleep",
+    "verb:lie",
+    "face:sleep"
+   ]
+  },
+  {
+   "words": [
+    "eat",
+    "ate",
+    "eating",
+    "comio",
+    "comiendo",
+    "come",
+    "comer"
+   ],
+   "need": [
+    "verb:eat"
+   ]
+  },
+  {
+   "words": [
+    "ride",
+    "rode",
+    "riding",
+    "paseo",
+    "pedaleo",
+    "manejo",
+    "anduvo"
+   ],
+   "need": [
+    "verb:ride"
+   ]
+  },
+  {
+   "words": [
+    "brush",
+    "brushed",
+    "brushing",
+    "cepillar",
+    "cepillo"
+   ],
+   "need": [
+    "verb:loop+held:toothbrush"
+   ]
+  },
+  {
+   "words": [
+    "hug",
+    "hugged",
+    "hugging",
+    "abrazo",
+    "abrazar",
+    "abrazaron"
+   ],
+   "need": [
+    "verb:hug"
+   ]
+  },
+  {
+   "words": [
+    "carry",
+    "carried",
+    "carrying",
+    "cargo",
+    "cargando",
+    "llevo"
+   ],
+   "need": [
+    "verb:carry",
+    "held:*"
+   ]
+  },
+  {
+   "words": [
+    "gave",
+    "give",
+    "handed",
+    "hands",
+    "dio",
+    "entrego",
+    "dieron"
+   ],
+   "need": [
+    "verb:give"
+   ]
+  },
+  {
+   "words": [
+    "fall",
+    "fell",
+    "falls",
+    "falling",
+    "faceplant",
+    "faceplanted",
+    "cayo",
+    "caer",
+    "caen",
+    "caia",
+    "tropezo"
+   ],
+   "need": [
+    "verb:fall",
+    "verb:drop",
+    "verb:fall_back",
+    "verb:sink"
+   ]
+  },
+  {
+   "words": [
+    "jump",
+    "jumped",
+    "jumps",
+    "salto",
+    "saltar",
+    "brinco",
+    "saltaron"
+   ],
+   "need": [
+    "verb:jump",
+    "verb:hop"
+   ]
+  },
+  {
+   "words": [
+    "sink",
+    "sank",
+    "sinks",
+    "hundio",
+    "hunde",
+    "hundirse",
+    "hundieron"
+   ],
+   "need": [
+    "verb:sink"
+   ]
+  },
+  {
+   "words": [
+    "popped",
+    "pop",
+    "brote",
+    "salieron",
+    "aparecio"
+   ],
+   "need": [
+    "bug:antennae",
+    "verb:pop"
+   ]
+  },
+  {
+   "words": [
+    "wave",
+    "waved",
+    "saludo",
+    "saludar"
+   ],
+   "need": [
+    "verb:wave"
+   ]
+  },
+  {
+   "words": [
+    "point",
+    "pointed",
+    "senalo",
+    "apunto",
+    "senalan"
+   ],
+   "need": [
+    "verb:point"
+   ]
+  },
+  {
+   "words": [
+    "walk",
+    "walked",
+    "walking",
+    "camino",
+    "caminando",
+    "caminan",
+    "caminar"
+   ],
+   "need": [
+    "verb:walk",
+    "verb:run"
+   ]
+  },
+  {
+   "words": [
+    "run",
+    "ran",
+    "running",
+    "sprint",
+    "sprinted",
+    "corrio",
+    "corriendo",
+    "corren",
+    "correr"
+   ],
+   "need": [
+    "verb:run"
+   ]
+  },
+  {
+   "words": [
+    "cry",
+    "cried",
+    "crying",
+    "tears",
+    "lloro",
+    "llorando",
+    "lagrimas"
+   ],
+   "need": [
+    "face:cry",
+    "face:sob",
+    "face:teary"
+   ]
+  },
+  {
+   "words": [
+    "laugh",
+    "laughed",
+    "laughing",
+    "rio",
+    "riendo",
+    "risa",
+    "rieron"
+   ],
+   "need": [
+    "face:joy",
+    "face:grin",
+    "face:happy"
+   ]
+  },
+  {
+   "words": [
+    "gasp",
+    "gasped",
+    "sorpresa",
+    "asombro",
+    "grito"
+   ],
+   "need": [
+    "verb:shock",
+    "face:shock"
+   ]
+  },
+  {
+   "words": [
+    "followers",
+    "crowd",
+    "parade",
+    "multitud",
+    "seguidores",
+    "gente"
+   ],
+   "need": [
+    "crowd"
+   ]
+  },
+  {
+   "words": [
+    "spots",
+    "spot",
+    "spotted",
+    "manchas",
+    "mancha",
+    "puntos"
+   ],
+   "need": [
+    "bug:spots"
+   ]
+  },
+  {
+   "words": [
+    "antennae",
+    "antenna",
+    "antenas",
+    "antena"
+   ],
+   "need": [
+    "bug:antennae",
+    "creature:bug"
+   ]
+  },
+  {
+   "words": [
+    "wings",
+    "wing",
+    "alas",
+    "ala"
+   ],
+   "need": [
+    "bug:wings",
+    "creature:firefly",
+    "creature:queen"
+   ]
+  },
+  {
+   "words": [
+    "beetle",
+    "beetles",
+    "escarabajo",
+    "escarabajos"
+   ],
+   "need": [
+    "creature:beetle"
+   ]
+  },
+  {
+   "words": [
+    "ladybug",
+    "ladybugs",
+    "mariquita",
+    "mariquitas",
+    "vaquita"
+   ],
+   "need": [
+    "creature:ladybug"
+   ]
+  },
+  {
+   "words": [
+    "firefly",
+    "fireflies",
+    "luciernaga",
+    "luciernagas"
+   ],
+   "need": [
+    "creature:firefly"
+   ]
+  },
+  {
+   "words": [
+    "bug",
+    "bugs",
+    "cooties",
+    "cootie",
+    "bicho",
+    "bichos",
+    "insecto",
+    "insectos"
+   ],
+   "need": [
+    "bug:spots",
+    "creature:bug",
+    "verb:draw"
+   ]
+  },
+  {
+   "words": [
+    "queen",
+    "reina"
+   ],
+   "need": [
+    "creature:queen"
+   ]
+  },
+  {
+   "words": [
+    "marker",
+    "markers",
+    "marcador",
+    "plumon",
+    "fibra"
+   ],
+   "need": [
+    "held:marker",
+    "prop:marker"
+   ]
+  },
+  {
+   "words": [
+    "draw",
+    "drew",
+    "drawing",
+    "circle",
+    "dibujo",
+    "dibujar",
+    "circulo"
+   ],
+   "need": [
+    "verb:draw"
+   ]
+  },
+  {
+   "words": [
+    "high-five",
+    "high-fived",
+    "high-fives",
+    "fives",
+    "choco",
+    "chocaron"
+   ],
+   "need": [
+    "verb:high_five"
+   ]
+  },
+  {
+   "words": [
+    "flying",
+    "flew",
+    "fly",
+    "hover",
+    "landed",
+    "volando",
+    "volo",
+    "volar",
+    "vuela",
+    "aterrizo"
+   ],
+   "need": [
+    "verb:fly",
+    "verb:land",
+    "creature:firefly"
+   ]
+  },
+  {
+   "words": [
+    "sandbox",
+    "sand",
+    "arenero",
+    "arena"
+   ],
+   "need": [
+    "prop:sandbox",
+    "set:playground"
+   ]
+  },
+  {
+   "words": [
+    "doctor",
+    "hospital",
+    "clinic",
+    "medico",
+    "clinica",
+    "consultorio"
+   ],
+   "need": [
+    "set:doctor_office",
+    "verb:scoop"
+   ]
+  },
+  {
+   "words": [
+    "weddings",
+    "wedding",
+    "bride",
+    "groom",
+    "boda",
+    "casamiento",
+    "novia",
+    "novio"
+   ],
+   "need": [
+    "prop:wedding_arch"
+   ]
+  },
+  {
+   "words": [
+    "noodles",
+    "noodle"
+   ],
+   "need": [
+    "held:pool_noodle",
+    "prop:pool_noodle"
+   ]
+  },
+  {
+   "words": [
+    "mitts",
+    "mitt",
+    "guante",
+    "guantes"
+   ],
+   "need": [
+    "held:oven_mitt",
+    "prop:oven_mitt"
+   ]
+  },
+  {
+   "words": [
+    "tv",
+    "television",
+    "tele",
+    "televisor"
+   ],
+   "need": [
+    "prop:console",
+    "prop:tv"
+   ]
+  },
+  {
+   "words": [
+    "announcements",
+    "microphone",
+    "mic",
+    "microfono",
+    "anuncio",
+    "altavoz"
+   ],
+   "need": [
+    "prop:microphone"
+   ]
+  },
+  {
+   "words": [
+    "soccer",
+    "ball",
+    "pelota",
+    "balon",
+    "futbol"
+   ],
+   "need": [
+    "prop:soccer_ball"
+   ]
+  },
+  {
+   "words": [
+    "breakfast",
+    "cereal",
+    "desayuno"
+   ],
+   "need": [
+    "prop:cereal_bowl",
+    "set:dining_room"
+   ]
+  },
+  {
+   "words": [
+    "photo",
+    "photos",
+    "picture",
+    "foto",
+    "fotos",
+    "retrato"
+   ],
+   "need": [
+    "verb:photo",
+    "prop:shelf_photo",
+    "held:camera"
+   ]
+  },
+  {
+   "words": [
+    "dog",
+    "dogs",
+    "puppy",
+    "perro",
+    "perros",
+    "perrito"
+   ],
+   "need": [
+    "creature:dog"
+   ]
+  },
+  {
+   "words": [
+    "maze",
+    "mazes",
+    "laberinto"
+   ],
+   "need": [
+    "set:maze_gate",
+    "set:maze_hall",
+    "set:maze_deadend",
+    "set:maze_exit",
+    "set:maze_aerial"
+   ]
+  },
+  {
+   "words": [
+    "gate",
+    "gates",
+    "porton",
+    "reja",
+    "entrada"
+   ],
+   "need": [
+    "set:maze_gate",
+    "prop:maze_door"
+   ]
+  },
+  {
+   "words": [
+    "gatekeeper",
+    "gatekeeper's",
+    "guardian",
+    "gigante"
+   ],
+   "need": [
+    "creature:gatekeeper"
+   ]
+  },
+  {
+   "words": [
+    "walls",
+    "wall",
+    "muro",
+    "muros",
+    "pared",
+    "paredes"
+   ],
+   "need": [
+    "set:maze_gate",
+    "set:maze_hall",
+    "set:maze_deadend",
+    "set:maze_exit",
+    "set:maze_aerial",
+    "prop:maze_slab"
+   ]
+  },
+  {
+   "words": [
+    "statue",
+    "estatua"
+   ],
+   "need": [
+    "prop:statue_broken"
+   ]
+  },
+  {
+   "words": [
+    "puddle",
+    "charco"
+   ],
+   "need": [
+    "prop:puddle"
+   ]
+  },
+  {
+   "words": [
+    "map",
+    "maps",
+    "mapa",
+    "mapas"
+   ],
+   "need": [
+    "held:map_paper",
+    "prop:map_pile",
+    "prop:map_stack",
+    "set:map_room"
+   ]
+  },
+  {
+   "words": [
+    "rocking",
+    "mecedora"
+   ],
+   "need": [
+    "verb:rock_race",
+    "prop:rocking_chair"
+   ]
+  },
+  {
+   "words": [
+    "race",
+    "carrera",
+    "meta"
+   ],
+   "need": [
+    "verb:rock_race",
+    "verb:run",
+    "prop:finish_ribbon"
+   ]
+  }
+ ]
+}

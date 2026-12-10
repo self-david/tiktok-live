@@ -4,3 +4,12 @@ websockets>=12.0
 TikTokLive>=6.0
 # 2.x removed --kokoro-data-dir, so Kokoro drops the Spanish words (OOV).
 sherpa-onnx>=1.13.8,<2
+# Town video engine (Roblox tab render + voice alignment).
+numpy
+scipy
+pillow
+opencv-python-headless
+soundfile
+pocketsphinx
+edge-tts
+imageio-ffmpeg

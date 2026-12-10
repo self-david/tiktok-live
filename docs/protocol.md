@@ -48,6 +48,20 @@ HTTP:
 - `GET /api/stories` → historias guardadas (`{ ok, items: [{id, title, category_label, created_at, scenes, lines, words, file, has_audio}] }`)
 - `GET /api/stories/<id>` → historia completa (JSON del archivo) más `audio: { url, seconds, bytes, updated }`
 - `DELETE /api/stories/<id>` → borra el archivo
+- `GET /api/roblox/status` → estado del creador Roblox: progreso, modelos, plantillas, sets y cast
+- `POST /api/roblox/plan` body `{ idea, template, seconds, elements?, protagonist?, model? }` → escribe el guion (gancho, desarrollo, cierre) sin guardarlo
+- `POST /api/roblox/create` body `{ idea, template, seconds, hook?, development?, twist?, title?, town?, protagonist?, model? }` → guarda el guion editado y arranca el render del `out.mp4` (si el motor Town tiene Blender/ffmpeg); si faltan las tres partes, lo genera en segundo plano
+- `GET /api/roblox` → videos guardados (`{ ok, items: [{id, title, template_label, seconds, words, beats, created_at, has_video}] }`)
+- `GET /api/roblox/<id>` → guion completo con `hook`, `development`, `twist`, `script`, `beats`, `seconds`, `has_video`, `video_url` y `render`
+- `GET /api/roblox/<id>/video` → archivo `out.mp4` renderizado (404 si todavía no existe)
+- `POST /api/roblox/<id>/render` → genera (o regenera) el `out.mp4` en segundo plano
+- `POST /api/roblox/<id>/export` body `{ engine_dir? }` → escribe `script.txt`, `plan.json` y `story.py`; con `engine_dir` también en `<engine>/bounce/clips/<id>` y devuelve el comando de voz
+- `DELETE /api/roblox/<id>` → borra el guion y su carpeta exportada
+- `GET /api/assets?kind=&q=` → catálogo de assets (`{ ok, items, kinds }`)
+- `POST /api/assets` body `{ name, kind, tags?, notes?, data_url? }` → crea un asset; `data_url` es el archivo en base64 (máximo 8 MB)
+- `PUT /api/assets/<id>` body `{ name?, kind?, tags?, notes?, data_url? }` → actualiza un asset (con `data_url` reemplaza el archivo)
+- `DELETE /api/assets/<id>` → borra el asset y su archivo
+- `GET /api/assets/file/<archivo>` → archivo del asset
 - `WS /ws`
 
 `state` is one of `idle`, `connecting`, `connected`, `ended`, `offline`, `error`, `stopped`.

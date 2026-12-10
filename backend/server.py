@@ -7,10 +7,10 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -38,6 +38,30 @@ STORIES_DIR = Path(
     os.getenv("TIKTOK_STORIES_DIR")
     or (Path(os.getenv("APPDATA") or Path.home()) / "TikTokLiveDesktop" / "stories")
 )
+# Roblox-style videos (script beats) and the asset catalogue.
+ROBLOX_DIR = Path(
+    os.getenv("TIKTOK_ROBLOX_DIR")
+    or (Path(os.getenv("APPDATA") or Path.home()) / "TikTokLiveDesktop" / "roblox")
+)
+ASSETS_DIR = Path(
+    os.getenv("TIKTOK_ASSETS_DIR")
+    or (Path(os.getenv("APPDATA") or Path.home()) / "TikTokLiveDesktop" / "assets")
+)
+# Motor de Town integrado en el repositorio (y empaquetado junto al sidecar).
+TOWN_ENGINE_DIR = Path(
+    os.getenv("TOWN_ENGINE_DIR")
+    or (
+        str(
+            (ROOT.parent / "town-engine")
+            if FROZEN and (ROOT.parent / "town-engine" / "make_video.py").exists()
+            else (
+                (ROOT / "town-engine")
+                if FROZEN
+                else (ROOT / "town_engine")
+            )
+        )
+    )
+)
 
 try:
     from .core.bus import EventBus
@@ -53,6 +77,8 @@ try:
     from .core.logic.ai import AIService
     from .core.logic.tts import TTSService
     from .core.logic.stories import StoryService
+    from .core.logic.roblox import RobloxVideoService
+    from .core.logic.assets import AssetService
     from .core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
     from .core.events import Action, Event, User
 except ImportError:
@@ -69,6 +95,8 @@ except ImportError:
     from core.logic.ai import AIService
     from core.logic.tts import TTSService
     from core.logic.stories import StoryService
+    from core.logic.roblox import RobloxVideoService
+    from core.logic.assets import AssetService
     from core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
     from core.events import Action, Event, User
 
@@ -93,6 +121,8 @@ stories = StoryService(
     categories_path=CONFIG_DIR / "story-categories.json",
     tts=tts,
 )
+assets = AssetService(assets_dir=ASSETS_DIR)
+roblox = RobloxVideoService(videos_dir=ROBLOX_DIR, ai=ai, town_engine_dir=TOWN_ENGINE_DIR, assets=assets)
 
 # Adapter registry (managed by bot.py / endpoints)
 active_adapter: Dict[str, Any] = {
@@ -430,6 +460,189 @@ def create_app() -> FastAPI:
             if audio.exists():
                 audio.unlink()
             return JSONResponse({"ok": ok})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    # ------------------------------------------------------------ Roblox tab
+    @app.get("/api/roblox/status")
+    async def roblox_status() -> JSONResponse:
+        return JSONResponse(await asyncio.to_thread(roblox.status))
+
+    @app.post("/api/roblox/install-blender")
+    async def roblox_install_blender() -> JSONResponse:
+        try:
+            return JSONResponse({"ok": True, "install": await asyncio.to_thread(roblox.start_blender_install)})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/roblox/start-plan")
+    async def roblox_start_plan(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            return JSONResponse(await asyncio.to_thread(roblox.start_plan, payload))
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/roblox/plan")
+    async def roblox_plan(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            return JSONResponse(await asyncio.to_thread(roblox.plan, payload))
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/roblox/create")
+    async def roblox_create(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            return JSONResponse(await asyncio.to_thread(roblox.create, payload))
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.get("/api/roblox")
+    async def roblox_list() -> JSONResponse:
+        items = await asyncio.to_thread(roblox.list)
+        return JSONResponse({"ok": True, "items": items})
+
+    @app.get("/api/roblox/{video_id}/video")
+    async def roblox_video(video_id: str):
+        path = roblox.video_file(video_id)
+        if not path:
+            return JSONResponse({"ok": False, "error": "Todavía no hay video para este guion."}, status_code=404)
+        return FileResponse(str(path), media_type="video/mp4", headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/roblox/{video_id}/sheets")
+    async def roblox_sheets(video_id: str) -> JSONResponse:
+        try:
+            return JSONResponse({"ok": True, "sheets": await asyncio.to_thread(roblox.sheets, video_id)})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.get("/api/roblox/{video_id}/sheet/{name}")
+    async def roblox_sheet_file(video_id: str, name: str):
+        try:
+            path = roblox.sheet_file(video_id, name)
+            return FileResponse(str(path), media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "Hoja no encontrada."}, status_code=404)
+
+    @app.post("/api/roblox/{video_id}/check")
+    async def roblox_check(video_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)) -> JSONResponse:
+        try:
+            body = payload or {}
+            res = await asyncio.to_thread(roblox.check_video, video_id, bool(body.get("auto_fix", True)))
+            return JSONResponse(res)
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "No encontramos ese video."}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/roblox/{video_id}/render")
+    async def roblox_render(video_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)) -> JSONResponse:
+        try:
+            roblox.load(video_id)
+            body = payload or {}
+            res = await asyncio.to_thread(
+                roblox.start_render,
+                video_id,
+                quality=str(body.get("quality") or "preview"),
+                voice=str(body.get("voice") or ""),
+                music_asset_id=str(body.get("music_asset_id") or ""),
+                custom_voice_data_url=str(body.get("custom_voice_data_url") or ""),
+            )
+            return JSONResponse({"ok": True, "render": res})
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "No encontramos ese video."}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/roblox/{video_id}/post")
+    async def roblox_post(video_id: str, payload: Optional[Dict[str, Any]] = Body(default=None)) -> JSONResponse:
+        try:
+            body = payload or {}
+            return JSONResponse(await asyncio.to_thread(roblox.run_post, video_id, str(body.get("music_asset_id") or "")))
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "No encontramos ese video."}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.get("/api/roblox/{video_id}")
+    async def roblox_get(video_id: str) -> JSONResponse:
+        try:
+            return JSONResponse(await asyncio.to_thread(roblox.load, video_id))
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "No encontramos ese video."}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/roblox/{video_id}/export")
+    async def roblox_export(video_id: str, payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            result = await asyncio.to_thread(
+                roblox.export, video_id, str(payload.get("engine_dir") or "")
+            )
+            return JSONResponse(result)
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "No encontramos ese video."}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.delete("/api/roblox/{video_id}")
+    async def roblox_delete(video_id: str) -> JSONResponse:
+        try:
+            return JSONResponse({"ok": await asyncio.to_thread(roblox.delete, video_id)})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    # ------------------------------------------------------------ Assets CRUD
+    @app.get("/api/assets/file/{name}")
+    async def asset_file(name: str):
+        try:
+            path = assets.file_path(name)
+        except FileNotFoundError:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return FileResponse(str(path), headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/assets")
+    async def assets_list(kind: str = "", q: str = "", tag: str = "") -> JSONResponse:
+        items = await asyncio.to_thread(assets.list, kind, q, tag)
+        return JSONResponse({"ok": True, "items": items, "kinds": ["personaje", "escena", "prop", "sonido", "otro"]})
+
+    @app.get("/api/assets/options")
+    async def assets_options() -> JSONResponse:
+        root = await asyncio.to_thread(roblox._writable_town_root)
+        opts = await asyncio.to_thread(assets.character_options, root)
+        ctx = await asyncio.to_thread(assets.catalog_context)
+        return JSONResponse({"ok": True, **opts, "catalog": ctx})
+
+    @app.post("/api/assets/character")
+    async def assets_create_character(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            root = await asyncio.to_thread(roblox._writable_town_root)
+            item = await asyncio.to_thread(assets.create_character, payload, root)
+            return JSONResponse({"ok": True, "asset": item})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.post("/api/assets")
+    async def assets_create(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            item = await asyncio.to_thread(assets.create, payload)
+            return JSONResponse({"ok": True, "asset": item})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.put("/api/assets/{asset_id}")
+    async def assets_update(asset_id: str, payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            item = await asyncio.to_thread(assets.update, asset_id, payload)
+            return JSONResponse({"ok": True, "asset": item})
+        except FileNotFoundError:
+            return JSONResponse({"ok": False, "error": "No encontramos ese asset."}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.delete("/api/assets/{asset_id}")
+    async def assets_delete(asset_id: str) -> JSONResponse:
+        try:
+            return JSONResponse({"ok": await asyncio.to_thread(assets.delete, asset_id)})
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 

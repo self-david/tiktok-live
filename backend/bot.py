@@ -1,14 +1,70 @@
-"""Entry point: runs the server (and optionally a TikTok adapter)."""
+"""Entry point: runs the server (and optionally a TikTok adapter).
+
+Frozen note: when the first argument is a .py script ending in make_video.py
+(the bundled town engine), dispatch to it instead of starting the server.
+This lets the installed sidecar run the Town renderer without a second Python.
+"""
 from __future__ import annotations
 
 import argparse
 import asyncio
 import os
+import runpy
 import socket
 import sys
 
 # Make sibling imports work when run as a script
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
+
+
+def _town_root_for(script: "Path") -> "Path | None":
+    resolved = script.resolve()
+    for parent in (resolved.parent, *resolved.parents):
+        if (parent / "make_video.py").exists():
+            return parent
+    return None
+
+
+def _dispatch_town() -> bool:
+    """Run any bundled town-engine .py script when invoked via sys.executable."""
+    if len(sys.argv) < 2 or not sys.argv[1].lower().endswith(".py"):
+        return False
+    from pathlib import Path
+
+    script_path = Path(sys.argv[1])
+    if not script_path.exists():
+        return False
+    town_root = _town_root_for(script_path)
+    if town_root is None:
+        return False
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+    script_dir = str(script_path.resolve().parent)
+    root_str = str(town_root)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    if root_str not in sys.path:
+        sys.path.insert(0, root_str)
+    sys.argv = [str(script_path)] + sys.argv[2:]
+    try:
+        runpy.run_path(str(script_path), run_name="__main__")
+    except SystemExit:
+        raise
+    except Exception:
+        import traceback
+
+        if sys.stderr is not None:
+            traceback.print_exc()
+        raise SystemExit(1)
+    return True
+
+
+if __name__ == "__main__" and _dispatch_town():
+    raise SystemExit(0)
 
 import uvicorn
 
@@ -63,7 +119,6 @@ async def main() -> None:
     server = uvicorn.Server(config)
     server_task = asyncio.create_task(server.serve())
 
-    # Wait for server to be ready
     while not server.started:
         await asyncio.sleep(0.1)
 

@@ -309,7 +309,12 @@ def chat_json(
             # Los modelos con razonamiento gastarían los tokens en `thinking`.
             "think": False,
             "messages": messages,
-            "options": {"temperature": temperature, "num_predict": predict},
+            "options": {
+                "temperature": temperature,
+                "num_predict": predict,
+                "repeat_penalty": round(1.12 + attempt * 0.06, 2),
+                "repeat_last_n": 128,
+            },
         }
         try:
             raw = post_json(url, payload, timeout)
