@@ -32,9 +32,9 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from .ai import chat_json, get_json
+    from .ai import chat_json, get_json, groq_model_ids
 except ImportError:  # PyInstaller / direct script mode
-    from core.logic.ai import chat_json, get_json
+    from core.logic.ai import chat_json, get_json, groq_model_ids
 
 WORDS_PER_SECOND = 4.3
 MAX_SECONDS = 150
@@ -320,11 +320,19 @@ def set_for(*parts: Any) -> str:
 class RobloxVideoService:
     """Multi-agent Ollama script/staging pipeline + Town engine check & render."""
 
-    def __init__(self, videos_dir: Path, ai: Any, town_engine_dir: Any = None, assets: Any = None) -> None:
+    def __init__(
+        self,
+        videos_dir: Path,
+        ai: Any,
+        town_engine_dir: Any = None,
+        assets: Any = None,
+        templates_path: Any = None,
+    ) -> None:
         self.dir = Path(videos_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.ai = ai
         self.assets = assets
+        self.templates_path = Path(templates_path) if templates_path else self.dir / "templates.json"
         self.town_engine_dir = Path(town_engine_dir) if town_engine_dir else None
         self._lock = threading.Lock()
         self._state: Dict[str, Any] = self._empty_state()
@@ -434,7 +442,7 @@ class RobloxVideoService:
                 "count": len(self.list()),
                 "models": models,
                 "model": self.default_model(models),
-                "templates": TEMPLATES,
+                "templates": self.templates(),
                 "modes": MODES,
                 "voices": SPANISH_VOICES,
                 "sets": {s["engine_id"]: s.get("use") or s.get("name") for s in cat.get("sets") or []},
@@ -904,11 +912,12 @@ class RobloxVideoService:
         return str(settings.get("base_url") or "http://127.0.0.1:11434").rstrip("/")
 
     def installed_models(self) -> List[str]:
+        names = set(groq_model_ids())
         try:
             data = get_json(self.base_url() + "/api/tags", 4.0)
         except Exception:
-            return []
-        names = {
+            return sorted(names)
+        names |= {
             _text(item.get("name") or item.get("model"), 120)
             for item in data.get("models") or []
             if isinstance(item, dict)
@@ -929,6 +938,72 @@ class RobloxVideoService:
         settings = getattr(self.ai, "settings", None) or {}
         return str(settings.get("model") or "")
 
+    # --------------------------------------------------------- custom templates
+    def _custom_templates(self) -> List[Dict[str, str]]:
+        if not self.templates_path.exists():
+            return []
+        try:
+            raw = json.loads(self.templates_path.read_text(encoding="utf-8"))
+        except Exception:
+            return []
+        out = []
+        for item in raw if isinstance(raw, list) else []:
+            if not isinstance(item, dict):
+                continue
+            label = _text(item.get("label"), 80)
+            brief = _text(item.get("brief"), 800)
+            key = _text(item.get("id"), 60)
+            if not label or not brief or not key:
+                continue
+            if any(item["id"] == key for item in TEMPLATES):
+                continue
+            out.append({"id": key, "label": label, "brief": brief, "custom": True})
+        return out
+
+    def templates(self) -> List[Dict[str, str]]:
+        return list(TEMPLATES) + self._custom_templates()
+
+    def _save_custom_templates(self, items: List[Dict[str, str]]) -> None:
+        self.templates_path.parent.mkdir(parents=True, exist_ok=True)
+        self.templates_path.write_text(
+            json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+    def save_template(self, payload: Dict[str, Any]) -> Dict[str, str]:
+        """Create or update a custom template. Built-in ones stay untouched."""
+        label = _text(payload.get("label"), 80)
+        brief = _text(payload.get("brief"), 800)
+        if not label:
+            raise ValueError("Falta el nombre de la plantilla.")
+        if not brief:
+            raise ValueError("Falta la consigna de la plantilla.")
+        key = _slug(str(payload.get("id") or ""), 40) if payload.get("id") else _slug(label, 40)
+        if any(item["id"] == key for item in TEMPLATES):
+            key = _slug("mia-" + label, 40)
+        items = self._custom_templates()
+        item = {"id": key, "label": label, "brief": brief}
+        replaced = False
+        for index, existing in enumerate(items):
+            if existing["id"] == key:
+                items[index] = item
+                replaced = True
+                break
+        if not replaced:
+            items.append(item)
+        self._save_custom_templates(items)
+        return item
+
+    def delete_template(self, key: str) -> bool:
+        clean = _text(key, 60)
+        if not clean or any(item["id"] == clean for item in TEMPLATES):
+            return False
+        items = self._custom_templates()
+        kept = [item for item in items if item["id"] != clean]
+        if len(kept) == len(items):
+            return False
+        self._save_custom_templates(kept)
+        return True
+
     # ---------------------------------------------------- multi-agent Ollama
     @staticmethod
     def _mode(key: str) -> Dict[str, Any]:
@@ -937,9 +1012,8 @@ class RobloxVideoService:
                 return item
         return MODES[0]
 
-    @staticmethod
-    def _template(key: str) -> Dict[str, str]:
-        for item in TEMPLATES:
+    def _template(self, key: str) -> Dict[str, str]:
+        for item in self.templates():
             if item["id"] == key:
                 return item
         return TEMPLATES[0]
@@ -1561,7 +1635,7 @@ class RobloxVideoService:
         creative_model = _text(payload.get("model"), 120) or self.default_model(models)
         director_model = _text(payload.get("director_model"), 120) or creative_model
         if not creative_model:
-            raise RuntimeError("Elegí o descargá un modelo local de Ollama primero.")
+            raise RuntimeError("Elegí un modelo de Ollama o agregá una key de Groq.")
 
         requested_cast = {
             "protagonist": _text(payload.get("protagonist"), 40).lower(),

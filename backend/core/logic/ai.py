@@ -21,15 +21,264 @@ import urllib.request
 import webbrowser
 from collections import deque
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from .settings import DEFAULT_AI, normalize_ai
+    from .settings import DEFAULT_AI, mask_key, normalize_ai, normalize_groq_keys
 except ImportError:  # PyInstaller / direct script mode
-    from core.logic.settings import DEFAULT_AI, normalize_ai
+    from core.logic.settings import DEFAULT_AI, mask_key, normalize_ai, normalize_groq_keys
 
 
 OLLAMA_INSTALL_URL = "https://ollama.com/download"
+
+# Groq is a cloud provider. Models from it use the "groq/" prefix inside the
+# same model pickers as Ollama, so every tab can offer both without changes.
+GROQ_PREFIX = "groq/"
+GROQ_API_URL = "https://api.groq.com/openai/v1"
+GROQ_MODELS_TTL = 600.0
+GROQ_FALLBACK_MODELS: Tuple[str, ...] = (
+    "llama-3.3-70b-versatile",
+    "llama-3.1-8b-instant",
+    "openai/gpt-oss-120b",
+    "qwen/qwen3-32b",
+)
+
+_groq_lock = threading.Lock()
+_groq_entries: List[Dict[str, str]] = []
+_groq_cursor = 0
+_groq_cache: Dict[str, Any] = {"at": 0.0, "models": []}
+# A key that just failed (rate limit, revoked) rests a minute before retrying,
+# so every request does not hit a dead key first.
+_groq_cooldown: Dict[int, float] = {}
+GROQ_KEY_COOLDOWN = 60.0
+
+
+class _GroqKeyError(Exception):
+    """This key is rate limited, rejected or the request failed for it."""
+
+
+def is_groq_model(model: Any) -> bool:
+    return str(model or "").strip().lower().startswith(GROQ_PREFIX)
+
+
+def _groq_id(model: Any) -> str:
+    text = str(model or "").strip()
+    return text[len(GROQ_PREFIX):].strip() if is_groq_model(text) else text
+
+
+def set_groq_keys(raw: Any) -> None:
+    """Publish the configured keys to every AI caller (thread-safe)."""
+    global _groq_entries, _groq_cursor
+    entries = normalize_groq_keys(raw)
+    with _groq_lock:
+        # Saving unrelated settings must not throw away the model list cache.
+        if entries != _groq_entries:
+            _groq_entries = entries
+            _groq_cursor = 0
+            _groq_cache["at"] = 0.0
+            _groq_cache["models"] = []
+            valid = {hash(item["key"]) for item in entries}
+            for key in list(_groq_cooldown):
+                if key not in valid:
+                    _groq_cooldown.pop(key, None)
+
+
+def groq_entries() -> List[Dict[str, str]]:
+    with _groq_lock:
+        return [dict(item) for item in _groq_entries]
+
+
+def _groq_candidates() -> List[Dict[str, str]]:
+    """Keys in round-robin order, so load is spread across all of them."""
+    global _groq_cursor
+    with _groq_lock:
+        entries = [dict(item) for item in _groq_entries]
+        if not entries:
+            raise RuntimeError(
+                "No hay API keys de Groq. Agregá una en Ajustes · Groq (API)."
+            )
+        now = time.time()
+        ready = [
+            item
+            for item in entries
+            if float(_groq_cooldown.get(hash(item["key"]), 0.0)) <= now
+        ]
+        # If every key is resting, try them all once instead of failing.
+        pool = ready or entries
+        start = _groq_cursor % len(pool)
+        _groq_cursor = (start + 1) % len(pool)
+    return [pool[(start + index) % len(pool)] for index in range(len(pool))]
+
+
+def _rest_groq_key(key: str) -> None:
+    with _groq_lock:
+        _groq_cooldown[hash(key)] = time.time() + GROQ_KEY_COOLDOWN
+
+
+def _groq_http(
+    path: str,
+    key: str,
+    payload: Optional[Dict[str, Any]] = None,
+    timeout: float = 60.0,
+) -> Dict[str, Any]:
+    url = GROQ_API_URL + path
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": "TikTokLiveBot/1.0",
+        },
+        method="GET" if data is None else "POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            detail = str(json.loads(exc.read().decode("utf-8")).get("error", {}).get("message") or "")
+        except Exception:
+            detail = ""
+        message = f"Groq respondió {exc.code}: {detail or exc.reason}"
+        if exc.code in (401, 403, 408, 409, 429) or exc.code >= 500:
+            raise _GroqKeyError(message) from exc
+        raise RuntimeError(message) from exc
+    except urllib.error.URLError as exc:
+        # A dead network is not a key problem: other keys would fail the same way.
+        raise RuntimeError(f"Sin conexión con Groq: {exc.reason}") from exc
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Groq devolvió una respuesta inválida.") from exc
+
+
+def _fetch_groq_models(entries: List[Dict[str, str]]) -> List[str]:
+    for entry in entries:
+        try:
+            data = _groq_http("/models", entry["key"], timeout=5.0)
+        except Exception:
+            continue
+        names = []
+        for item in data.get("data") or []:
+            if not isinstance(item, dict) or item.get("active") is False:
+                continue
+            name = str(item.get("id") or "").strip()
+            low = name.lower()
+            if not name or any(word in low for word in ("whisper", "tts", "playai", "guard")):
+                continue
+            if name not in names:
+                names.append(name)
+        if names:
+            return sorted(names)
+    return []
+
+
+def groq_model_ids() -> List[str]:
+    """Groq models ready for the pickers, prefixed with `groq/`.
+
+    The list comes from the Groq API and is cached; when the request fails the
+    known chat models are offered so the selector is never empty.
+    """
+    entries = groq_entries()
+    if not entries:
+        return []
+    now = time.time()
+    with _groq_lock:
+        cached = list(_groq_cache["models"])
+        fresh = now - float(_groq_cache["at"] or 0.0) < GROQ_MODELS_TTL
+    if cached and fresh:
+        return cached
+    names = _fetch_groq_models(entries) or list(GROQ_FALLBACK_MODELS)
+    models = [GROQ_PREFIX + name for name in names]
+    with _groq_lock:
+        _groq_cache["at"] = now
+        _groq_cache["models"] = models
+    return models
+
+
+def groq_status() -> Dict[str, Any]:
+    entries = groq_entries()
+    return {
+        "configured": bool(entries),
+        "keys": [{"name": item["name"], "masked": mask_key(item["key"])} for item in entries],
+        "models": groq_model_ids(),
+    }
+
+
+def _groq_complete(
+    model: str,
+    messages: List[Dict[str, str]],
+    *,
+    timeout: float,
+    max_tokens: int,
+    temperature: float,
+    json_mode: bool = False,
+) -> str:
+    """One completion, rotating keys until one accepts the request."""
+    errors: List[str] = []
+    for entry in _groq_candidates():
+        payload: Dict[str, Any] = {
+            "model": _groq_id(model),
+            "messages": messages,
+            "stream": False,
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        try:
+            data = _groq_http("/chat/completions", entry["key"], payload, timeout)
+        except _GroqKeyError as exc:
+            errors.append(f'{entry["name"]}: {exc}')
+            _rest_groq_key(entry["key"])
+            continue
+        choices = data.get("choices") or []
+        message = (choices[0].get("message") if choices else {}) or {}
+        return str((message.get("content") if isinstance(message, dict) else "") or "")
+    detail = "; ".join(errors[-4:]) or "sin detalle"
+    raise RuntimeError(f"Groq falló con todas las keys configuradas: {detail}")
+
+
+def _groq_chat_json(
+    model: str,
+    system: str,
+    user: str,
+    *,
+    timeout: float,
+    max_tokens: int,
+    temperature: float,
+    attempts: int,
+) -> Dict[str, Any]:
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    predict = max(64, int(max_tokens))
+    last_error: Optional[Exception] = None
+    for attempt in range(max(1, attempts)):
+        content = _groq_complete(
+            model,
+            messages,
+            timeout=timeout,
+            max_tokens=predict,
+            temperature=temperature,
+            json_mode=True,
+        )
+        try:
+            return json_object(content)
+        except RuntimeError as exc:
+            last_error = exc
+            if attempt + 1 >= attempts:
+                break
+            messages = messages + [
+                {"role": "assistant", "content": str(content or "")[:4000]},
+                {"role": "user", "content": JSON_RETRY_NOTE},
+            ]
+            predict = min(8000, max(predict + 400, int(predict * 1.5)))
+            time.sleep(0.5)
+    raise RuntimeError(f"{last_error} (reintentos agotados en Groq)")
 
 
 def _no_window_flags() -> int:
@@ -290,6 +539,17 @@ def chat_json(
     note and the model gets another chance, with a slightly larger token budget.
     `think` is dropped for models that reject it.
     """
+    if is_groq_model(model):
+        return _groq_chat_json(
+            model,
+            system,
+            user,
+            timeout=timeout,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            attempts=attempts,
+        )
+
     url = str(base_url).rstrip("/") + "/api/chat"
     messages = [
         {"role": "system", "content": system},
@@ -398,6 +658,7 @@ class AIService:
 
     def update_settings(self, raw: Any) -> None:
         self.settings = normalize_ai(raw)
+        set_groq_keys(self.settings.get("groq_keys"))
 
     async def start(self) -> None:
         if self.task is not None and not self.task.done():
@@ -550,7 +811,7 @@ class AIService:
                 "El modelo gastó los tokens razonando y no dejó texto para el LIVE. "
                 "Subí el máximo de tokens o usá un modelo sin razonamiento."
             )
-        return "Ollama respondió vacío. Probá otro modelo o revisá el prompt."
+        return "El modelo respondió vacío. Probá otro modelo o revisá el prompt."
 
     @staticmethod
     def _extract_text(result: Dict[str, Any]) -> str:
@@ -561,6 +822,15 @@ class AIService:
         return str(text).strip()
 
     def _chat(self, messages, cfg: Dict[str, Any]) -> Dict[str, Any]:
+        if is_groq_model(cfg.get("model")):
+            text = _groq_complete(
+                cfg["model"],
+                messages,
+                timeout=float(cfg["timeout"]),
+                max_tokens=int(cfg["max_tokens"]),
+                temperature=float(cfg["temperature"]),
+            )
+            return {"message": {"content": text}}
         url = str(cfg["base_url"]).rstrip("/") + "/api/chat"
         payload = {
             "model": cfg["model"],
@@ -657,6 +927,7 @@ class AIService:
             "error": error,
             "install_url": OLLAMA_INSTALL_URL,
             "pull": self.pull_status(),
+            "groq": groq_status(),
         }
 
     def status(self) -> Dict[str, Any]:
@@ -669,6 +940,7 @@ class AIService:
             "last_at": self.last_at,
             "queue": self.queue.qsize() if self.queue is not None else 0,
             "pull": self.pull_status(),
+            "groq": groq_status(),
         }
 
     def open_install_page(self) -> None:

@@ -32,7 +32,11 @@ HTTP:
 - `POST /api/ollama/install` → abre la página oficial de descarga de Ollama
 - `POST /api/ollama/pull` body `{ model }` → inicia la descarga en segundo plano
 - `GET /api/ollama/pull/status` → progreso de la descarga
-- `POST /api/ollama/test` body `{ ai, prompt }` → genera una respuesta de prueba
+- `POST /api/ollama/test` body `{ ai, prompt }` → genera una respuesta de prueba (también acepta modelos `groq/...`)
+- `GET /api/groq/status` → `{ configured, keys: [{name, masked}], models: ["groq/..."] }`
+- `POST /api/groq/keys` body `{ name, key }` → guarda o reemplaza una key (la key nunca se devuelve)
+- `DELETE /api/groq/keys/<name>` → borra una key por nombre
+- `POST /api/groq/test` body `{ model? }` → prueba la rotación de keys con una respuesta corta
 - `GET /api/tts/status` → motor, voces, modelo descargado, progreso y último error
 - `POST /api/tts/download` body `{ engine }` → descarga el modelo de voz en segundo plano
 - `POST /api/tts/test` body `{ tts, text? }` → genera un WAV de prueba y devuelve su URL
@@ -49,6 +53,9 @@ HTTP:
 - `GET /api/stories/<id>` → historia completa (JSON del archivo) más `audio: { url, seconds, bytes, updated }`
 - `DELETE /api/stories/<id>` → borra el archivo
 - `GET /api/roblox/status` → estado del creador Roblox: progreso, modelos, plantillas, sets y cast
+- `GET /api/roblox/templates` → plantillas incluidas y propias
+- `POST /api/roblox/templates` body `{ label, brief }` → crea o reemplaza una plantilla propia
+- `DELETE /api/roblox/templates/<id>` → borra una plantilla propia (las incluidas no se borran)
 - `POST /api/roblox/plan` body `{ idea, template, seconds, elements?, protagonist?, model? }` → escribe el guion (gancho, desarrollo, cierre) sin guardarlo
 - `POST /api/roblox/create` body `{ idea, template, seconds, hook?, development?, twist?, title?, town?, protagonist?, model? }` → guarda el guion editado y arranca el render del `out.mp4` (si el motor Town tiene Blender/ffmpeg); si faltan las tres partes, lo genera en segundo plano
 - `GET /api/roblox` → videos guardados (`{ ok, items: [{id, title, template_label, seconds, words, beats, created_at, has_video}] }`)

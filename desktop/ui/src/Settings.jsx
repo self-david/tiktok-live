@@ -8,6 +8,7 @@ const SECTIONS = [
   { id: "sonidos", label: "Sonidos" },
   { id: "audio", label: "Audio" },
   { id: "ia", label: "Ollama / IA" },
+  { id: "groq", label: "Groq (API)" },
   { id: "voz", label: "Voz" },
   { id: "general", label: "General" },
 ];
@@ -67,6 +68,12 @@ export default function Settings({
   const [aiTest, setAiTest] = useState("");
   const [aiTesting, setAiTesting] = useState(false);
   const [aiActionMsg, setAiActionMsg] = useState("");
+  const [groq, setGroq] = useState(null);
+  const [groqName, setGroqName] = useState("");
+  const [groqKey, setGroqKey] = useState("");
+  const [groqMsg, setGroqMsg] = useState("");
+  const [groqTest, setGroqTest] = useState("");
+  const [groqBusy, setGroqBusy] = useState(false);
   const [ttsStatus, setTtsStatus] = useState(null);
   const [ttsLoading, setTtsLoading] = useState(false);
   const [ttsMsg, setTtsMsg] = useState("");
@@ -106,6 +113,11 @@ export default function Settings({
   const aiRunning = Boolean(aiStatus?.running);
   const aiInstalled = Boolean(aiStatus?.installed);
   const aiRemote = Boolean(aiStatus?.remote);
+  const aiGroq = String(ai.model || "").startsWith("groq/");
+  const aiModelOptions = [
+    ...(aiStatus?.models || []),
+    ...(aiStatus?.groq?.models || []),
+  ];
   // Un motor viejo contesta 404 sin el campo `installed`: no se puede asegurar
   // que Ollama falte, así que no se anuncia como "no instalado".
   const aiStale =
@@ -182,6 +194,94 @@ export default function Settings({
       loadAiStatus(ai.base_url);
     } catch {
       setAiActionMsg("No se pudo iniciar la descarga. Revisá que Ollama esté abierto.");
+    }
+  };
+
+  const loadGroqStatus = async () => {
+    try {
+      const response = await fetch(`${aiApi}/api/groq/status`, { cache: "no-store" });
+      setGroq(await response.json());
+    } catch {
+      setGroq(null);
+    }
+  };
+
+  const addGroqKey = async () => {
+    const name = groqName.trim();
+    const key = groqKey.trim();
+    if (!name || !key) {
+      setGroqMsg("Completá el nombre y la API key.");
+      return;
+    }
+    setGroqBusy(true);
+    setGroqMsg("");
+    try {
+      const response = await fetch(`${aiApi}/api/groq/keys`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, key }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setGroqMsg(data.error || "No se pudo guardar la key.");
+        return;
+      }
+      setGroq(data.groq || null);
+      setGroqName("");
+      setGroqKey("");
+      setGroqMsg("Key guardada. Ya aparece como modelo groq/ en Creador y Roblox.");
+      loadAiStatus(ai.base_url);
+    } catch {
+      setGroqMsg("El motor local no responde.");
+    } finally {
+      setGroqBusy(false);
+    }
+  };
+
+  const removeGroqKey = async (name) => {
+    setGroqBusy(true);
+    setGroqMsg("");
+    try {
+      const response = await fetch(`${aiApi}/api/groq/keys/${encodeURIComponent(name)}`, {
+        method: "DELETE",
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setGroqMsg(data.error || "No se pudo borrar la key.");
+        return;
+      }
+      setGroq(data.groq || null);
+      setGroqMsg("Key borrada.");
+    } catch {
+      setGroqMsg("El motor local no responde.");
+    } finally {
+      setGroqBusy(false);
+    }
+  };
+
+  const testGroq = async () => {
+    setGroqBusy(true);
+    setGroqTest("");
+    setGroqMsg("");
+    try {
+      const model = String(ai.model || "").startsWith("groq/")
+        ? ai.model
+        : (groq?.models || [])[0] || "";
+      const response = await fetch(`${aiApi}/api/groq/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setGroqTest(`Error: ${data.error || "No se pudo generar la respuesta."}`);
+      } else {
+        setGroqTest(`${data.model} → ${String(data.text || "").trim()}`);
+      }
+    } catch {
+      setGroqTest("El motor local no responde.");
+    } finally {
+      setGroqBusy(false);
     }
   };
 
@@ -328,6 +428,12 @@ export default function Settings({
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, ttsDownload.running, enginePort]);
+
+  useEffect(() => {
+    if (section !== "groq") return undefined;
+    loadGroqStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, enginePort]);
 
   useEffect(() => {
     if (section !== "ia") return undefined;
@@ -810,7 +916,7 @@ export default function Settings({
                     onChange={(event) => set("ai.model", event.target.value)}
                   />
                   <datalist id="ollama-models">
-                    {(aiStatus.models || []).map((model) => (
+                    {aiModelOptions.map((model) => (
                       <option key={model} value={model} />
                     ))}
                   </datalist>
@@ -823,16 +929,17 @@ export default function Settings({
                   </button>
                 </div>
                 <span className="hint">
-                  Podés usar cualquier modelo instalado o escribir otro tag de Ollama.
-                  {aiStatus.models?.length
-                    ? ` Instalados: ${aiStatus.models.slice(0, 4).join(", ")}${
-                        aiStatus.models.length > 4 ? "…" : ""
+                  Podés usar cualquier modelo instalado, un tag de Ollama o un modelo
+                  groq/… (pide una key en la pestaña Groq).
+                  {aiModelOptions.length
+                    ? ` Disponibles: ${aiModelOptions.slice(0, 4).join(", ")}${
+                        aiModelOptions.length > 4 ? "…" : ""
                       }`
                     : ""}
                 </span>
               </label>
 
-              {!aiStatus.model_present && (
+              {!aiGroq && !aiStatus.model_present && (
                 <div className="ai-warning">
                   El modelo <code>{ai.model || aiStatus.model}</code> no está descargado.
                   {aiPull.running
@@ -864,7 +971,7 @@ export default function Settings({
                   </span>
                 </div>
               )}
-              {!aiPull.running && !aiStatus.model_present && (
+              {!aiGroq && !aiPull.running && !aiStatus.model_present && (
                 <div className="actions">
                   <button className="btn btn--secondary btn--sm" onClick={pullAiModel}>
                     Descargar modelo
@@ -983,7 +1090,7 @@ export default function Settings({
             <button
               className="btn btn--secondary"
               onClick={testAi}
-              disabled={aiTesting || !aiRunning}
+              disabled={aiTesting || (!aiRunning && !(aiStatus?.groq?.models || []).length)}
             >
               {aiTesting ? "Generando…" : "Probar respuesta"}
             </button>
@@ -1005,8 +1112,100 @@ export default function Settings({
           )}
           {aiError && aiRunning && <p className="hint">{aiError}</p>}
           <p className="hint">
-            La generación corre en tu equipo con Ollama. El texto se muestra en el overlay y en
-            el panel; no se publica automáticamente en el chat de TikTok.
+            La generación corre en tu equipo con Ollama o en la nube con Groq. El texto se
+            muestra en el overlay y en el panel; no se publica automáticamente en el chat de
+            TikTok.
+          </p>
+        </section>
+      )}
+
+      {section === "groq" && (
+        <section className="card settings-card">
+          <div className="card__head">
+            <div>
+              <h2>Groq · API keys</h2>
+              <p className="hint">
+                Groq responde por internet y no gasta CPU. Podés guardar varias keys con un
+                nombre: cada pedido usa la siguiente para repartir la carga. Si una key falla,
+                se prueba con las demás.
+              </p>
+            </div>
+            <span className={`pill pill--sm pill--${groq?.configured ? "ok" : "idle"}`}>
+              <i className={`dot dot--${groq?.configured ? "ok" : "idle"}`} />
+              {groq ? `${groq.keys?.length || 0} key(s)` : "Consultando…"}
+            </span>
+          </div>
+
+          {(groq?.keys || []).length === 0 && (
+            <div className="ai-warning">
+              Todavía no hay keys. Las keys de Groq se piden en console.groq.com/keys.
+            </div>
+          )}
+
+          <div className="map">
+            {(groq?.keys || []).map((item) => (
+              <div className="map__row" key={item.name}>
+                <strong style={{ minWidth: 120 }}>{item.name}</strong>
+                <span className="hint hint--mono">{item.masked}</span>
+                <button
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => removeGroqKey(item.name)}
+                  disabled={groqBusy}
+                >
+                  Quitar
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="story-draft__row">
+            <label className="field">
+              <span className="field__label">Nombre</span>
+              <input
+                className="input"
+                value={groqName}
+                placeholder="Cuenta principal"
+                onChange={(event) => setGroqName(event.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span className="field__label">API key</span>
+              <input
+                className="input"
+                type="password"
+                value={groqKey}
+                placeholder="gsk_…"
+                spellCheck="false"
+                autoComplete="off"
+                onChange={(event) => setGroqKey(event.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="actions">
+            <button className="btn btn--primary btn--sm" onClick={addGroqKey} disabled={groqBusy}>
+              {groqBusy ? "Guardando…" : "Agregar key"}
+            </button>
+            <button
+              className="btn btn--secondary btn--sm"
+              onClick={testGroq}
+              disabled={groqBusy || !(groq?.models || []).length}
+            >
+              Probar respuesta
+            </button>
+          </div>
+
+          {groqMsg && <p className="hint">{groqMsg}</p>}
+          {groqTest && (
+            <div className="ai-result">
+              <span>Respuesta generada</span>
+              {groqTest}
+            </div>
+          )}
+          <p className="hint">
+            Modelos disponibles: {(groq?.models || []).slice(0, 6).join(", ") || "—"}. Se
+            eligen en Creador y Roblox con el prefijo groq/. Las keys quedan solo en el motor
+            y nunca se muestran completas.
           </p>
         </section>
       )}
