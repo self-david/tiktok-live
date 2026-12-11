@@ -21,9 +21,9 @@ def default_model_dir() -> Path:
     return Path(base) / "TikTokLiveDesktop" / "models" / "supertonic"
 
 
-def is_ready(model_dir: Path) -> bool:
-    """True when every ONNX file of the model is on disk."""
-    onnx = Path(model_dir) / "onnx"
+def is_ready(model_dir: Optional[Path] = None) -> bool:
+    """True when every ONNX file of the model is on disk (default folder when none is given)."""
+    onnx = (Path(model_dir) if model_dir else default_model_dir()) / "onnx"
     return all((onnx / name).exists() for name in ONNX_FILES)
 
 
