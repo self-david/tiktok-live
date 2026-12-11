@@ -310,6 +310,8 @@ _gemini_cursor = 0
 _gemini_cache: Dict[str, Any] = {"at": 0.0, "models": []}
 _gemini_cooldown: Dict[int, float] = {}
 GEMINI_KEY_COOLDOWN = 60.0
+# Modelos que rechazan `systemInstruction`; se les manda el prompt como texto.
+_gemini_no_system: set = set()
 
 
 class _GeminiKeyError(Exception):
@@ -429,14 +431,16 @@ def _fetch_gemini_models(entries: List[Dict[str, str]]) -> List[str]:
             if name.startswith("models/"):
                 name = name[len("models/"):]
             low = name.lower()
-            if not name or any(
-                word in low for word in ("embedding", "aqa", "image", "tts", "audio", "live")
-            ):
+            # Solo modelos de texto con nombre `gemini-*`: la lista también trae
+            # experimental models internos (antigravity, learnlm) que rechazan
+            # el prompt de sistema y no sirven para el co-host.
+            if not name or not low.startswith("gemini"):
                 continue
             if name not in names:
                 names.append(name)
         if names:
-            return sorted(names)
+            order = {name: pos for pos, name in enumerate(GEMINI_FALLBACK_MODELS)}
+            return sorted(names, key=lambda name: (order.get(name, len(order)), name.lower()))
     return []
 
 
@@ -466,6 +470,27 @@ def gemini_status() -> Dict[str, Any]:
         "keys": [{"name": item["name"], "masked": mask_key(item["key"])} for item in entries],
         "models": gemini_model_ids(),
     }
+
+
+def _inlines_system(message: str) -> bool:
+    low = message.lower()
+    return "developer instruction" in low or "system instruction" in low
+
+
+def _without_system(payload: Dict[str, Any], system: str) -> Dict[str, Any]:
+    """Same request, but the system prompt goes as text in the first turn."""
+    data = dict(payload)
+    data.pop("systemInstruction", None)
+    contents = [dict(item) for item in payload.get("contents") or []]
+    if system:
+        if contents and contents[0].get("role") == "user":
+            parts = [dict(part) for part in contents[0].get("parts") or []]
+            parts.insert(0, {"text": system + "\n\n"})
+            contents[0] = {**contents[0], "parts": parts}
+        else:
+            contents.insert(0, {"role": "user", "parts": [{"text": system}]})
+    data["contents"] = contents
+    return data
 
 
 def _gemini_text(data: Dict[str, Any]) -> str:
@@ -518,17 +543,34 @@ def _gemini_complete(
         "contents": contents or [{"role": "user", "parts": [{"text": ""}]}],
         "generationConfig": generation,
     }
-    if system:
+    model_id = _gemini_id(model)
+    if system and model_id not in _gemini_no_system:
         payload["systemInstruction"] = {"parts": [{"text": system}]}
+    elif system:
+        payload = _without_system(payload, system)
     errors: List[str] = []
     for entry in _gemini_candidates():
         try:
-            data = _gemini_http(
-                f"/models/{_gemini_id(model)}:generateContent",
-                entry["key"],
-                payload,
-                timeout,
-            )
+            try:
+                data = _gemini_http(
+                    f"/models/{model_id}:generateContent",
+                    entry["key"],
+                    payload,
+                    timeout,
+                )
+            except RuntimeError as exc:
+                # Algunos modelos no aceptan el prompt de sistema: se repite
+                # una vez con el prompt como texto, y se recuerda el modelo.
+                if "systemInstruction" not in payload or not _inlines_system(str(exc)):
+                    raise
+                _gemini_no_system.add(model_id)
+                payload = _without_system(payload, system)
+                data = _gemini_http(
+                    f"/models/{model_id}:generateContent",
+                    entry["key"],
+                    payload,
+                    timeout,
+                )
         except _GeminiKeyError as exc:
             errors.append(f'{entry["name"]}: {exc}')
             _rest_gemini_key(entry["key"])
@@ -593,6 +635,40 @@ def resolve_model(provider: Any, model: Any) -> str:
             return GEMINI_PREFIX + text
         return GEMINI_PREFIX + GEMINI_FALLBACK_MODELS[0]
     return text
+
+
+PROVIDER_PREFIXES: Dict[str, str] = {"groq": GROQ_PREFIX, "gemini": GEMINI_PREFIX}
+
+
+def provider_prefix(provider: Any) -> str:
+    return PROVIDER_PREFIXES.get(str(provider or "local").strip().lower(), "")
+
+
+def provider_model_ids(provider: Any, models: List[str]) -> List[str]:
+    """Models of the chosen provider; for local, every name without a prefix."""
+    prefix = provider_prefix(provider)
+    if not prefix:
+        return [m for m in models if not is_groq_model(m) and not is_gemini_model(m)]
+    return [m for m in models if str(m).startswith(prefix)]
+
+
+def pick_provider_model(provider: Any, model: Any, models: List[str], fallback: str = "") -> str:
+    """Keep the picked model only if it belongs to the provider in Ajustes."""
+    prefix = provider_prefix(provider)
+    text = str(model or "").strip()
+    if prefix:
+        own = provider_model_ids(provider, models)
+        # Solo se respeta lo elegido si es un modelo que existe en ese proveedor.
+        if text.startswith(prefix) and (not own or text in own):
+            return text
+        if own:
+            return own[0]
+        key = str(provider or "").strip().lower()
+        known = GEMINI_FALLBACK_MODELS if key == "gemini" else GROQ_FALLBACK_MODELS
+        return prefix + known[0]
+    if text and not is_groq_model(text) and not is_gemini_model(text):
+        return text
+    return fallback
 
 
 def _no_window_flags() -> int:

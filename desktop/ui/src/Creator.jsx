@@ -12,6 +12,13 @@ const WORDS_PER_MINUTE = 145;
 const WORDS_PER_SCENE = 290;
 const MAX_SCENES = 40;
 const MAX_STORY_MINUTES = 40;
+// Pasos del modal "Nueva historia", en el mismo estilo que Roblox.
+const NEW_STEPS = [
+  { id: "idea", title: "Idea y duración" },
+  { id: "historia", title: "Historia" },
+  { id: "voces", title: "Participantes" },
+  { id: "generar", title: "Modelos y generar" },
+];
 
 function shortDate(value) {
   if (!value) return "";
@@ -50,6 +57,9 @@ export default function Creator({ enginePort, engine }) {
     { ...DEFAULT_PARTICIPANT, id: 0 },
   ]);
   const [msg, setMsg] = useState("");
+  const [newOpen, setNewOpen] = useState(false);
+  const [step, setStep] = useState(0);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const [previewing, setPreviewing] = useState("");
   const [previewMsg, setPreviewMsg] = useState("");
   const [story, setStory] = useState(null);
@@ -60,7 +70,6 @@ export default function Creator({ enginePort, engine }) {
   const [catOpen, setCatOpen] = useState(false);
   const [catDraft, setCatDraft] = useState([]);
   const [catMsg, setCatMsg] = useState("");
-  const [agentsOpen, setAgentsOpen] = useState(true);
   const [testsOpen, setTestsOpen] = useState(false);
   const [tests, setTests] = useState([]);
   const [testRuns, setTestRuns] = useState({});
@@ -475,6 +484,20 @@ export default function Creator({ enginePort, engine }) {
     }
   };
 
+  // Escape cierra el modal de arriba, igual que en Roblox.
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      if (story) setStory(null);
+      else if (catOpen) setCatOpen(false);
+      else if (testsOpen) setTestsOpen(false);
+      else if (templatesOpen) setTemplatesOpen(false);
+      else if (newOpen) setNewOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [story, catOpen, testsOpen, templatesOpen, newOpen]);
+
   const categories = status?.categories || [];
   const running = Boolean(status?.running);
   const log = status?.log || [];
@@ -523,461 +546,624 @@ export default function Creator({ enginePort, engine }) {
     }
   };
 
+  const storyCards = items.map((item) => ({ ...item, excerpt: item.preview || item.idea || "" }));
+
   return (
-    <main className="grid grid--creator">
-      <div className="col col--form">
-        <section className="card">
-          <div className="card__head">
-            <div>
-              <h2>Nueva historia</h2>
-              <p className="hint">
-                El orquestador arma el borrador desde tu idea; después un modelo narrativo
-                escribe la historia y la guarda como archivo JSON.
-              </p>
-            </div>
-            <span className={`pill pill--sm ${engine === "ok" ? "pill--ok" : "pill--bad"}`}>
-              <i className={`dot dot--${engine === "ok" ? "ok" : "bad"}`} />
-              {engine === "ok" ? "Motor activo" : "Motor sin conexión"}
-            </span>
-          </div>
-
-          <div className="story-draft">
-            <label className="field">
-              <span className="field__label">Tu idea</span>
-              <textarea
-                className="input ai-textarea"
-                value={form.idea}
-                placeholder="Una chica empieza a escuchar sonidos detrás de su espejo."
-                onChange={(event) => set("idea", event.target.value)}
-              />
-              <span className="hint">
-                El orquestador completa título, descripción, prompt inicial, escenas y
-                participantes. La categoría queda como la elegiste.
+    <main className="grid">
+      {/* Cabecera: estado del motor + botones principales */}
+      <section className="card col--wide">
+        <div className="roblox-hero">
+          <div>
+            <h2 style={{ margin: 0 }}>Historias del Creador</h2>
+            <p className="hint" style={{ margin: "4px 0 10px" }}>
+              El orquestador arma el borrador desde tu idea; después un modelo narrativo escribe
+              la historia y la guarda como archivo JSON.
+            </p>
+            <div className="roblox-health" style={{ marginBottom: 0 }}>
+              <span className={`pill pill--sm ${engine === "ok" ? "pill--ok" : "pill--bad"}`}>
+                <i className={`dot dot--${engine === "ok" ? "ok" : "bad"}`} />
+                {engine === "ok" ? "Motor activo" : "Motor sin conexión"}
               </span>
-            </label>
-
-            <div className="story-draft__row">
-              <label className="field">
-                <span className="field__label">Categoría</span>
-                <div className="field__row">
-                  <select
-                    className="input"
-                    value={form.category}
-                    onChange={(event) => set("category", event.target.value)}
-                  >
-                    {(categories.length
-                      ? categories
-                      : [
-                          { id: "terror", label: "Terror" },
-                          { id: "reddit", label: "Historias de Reddit" },
-                        ]
-                    ).map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.label}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    className="btn btn--ghost btn--sm"
-                    onClick={startCategories}
-                    title="Editar las categorías y sus consignas"
-                  >
-                    Categorías
-                  </button>
-                </div>
-              </label>
-
-              <label className="field">
-                <span className="field__label">Duración (minutos)</span>
-                <input
-                  className="input"
-                  type="number"
-                  min="1"
-                  max={MAX_STORY_MINUTES}
-                  step="1"
-                  value={form.minutes}
-                  onChange={(event) => set("minutes", event.target.value)}
-                />
-                <span className="hint">
-                  ≈ {scenesFor(form.minutes)} escenas para {Number(form.minutes) || 1} min de
-                  narración.
-                </span>
-              </label>
-            </div>
-
-            <div className="actions actions--end">
-              {planMsg && <span className="hint">{planMsg}</span>}
-              <button
-                className="btn btn--primary btn--sm"
-                onClick={generateDraft}
-                disabled={planning || running}
-              >
-                {planning ? "Planificando…" : "Generar borrador"}
-              </button>
-            </div>
-
-            {planSteps.length > 0 && (
-              <div className="story-log">
-                {planSteps.map((entry, index) => (
-                  <div className="story-log__item" key={`plan-${index}`}>
-                    <span className="tag">{entry.agent}</span>
-                    <span>{entry.text}</span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <label className="field">
-            <span className="field__label">Título</span>
-            <input
-              className="input"
-              value={form.title}
-              placeholder="La casa de al lado"
-              onChange={(event) => set("title", event.target.value)}
-            />
-          </label>
-
-          <label className="field">
-            <span className="field__label">Descripción de la historia</span>
-            <textarea
-              className="input ai-textarea"
-              value={form.description}
-              placeholder="Un hombre vuelve al pueblo donde creció y descubre que nadie recuerda a su hermano."
-              onChange={(event) => set("description", event.target.value)}
-            />
-          </label>
-
-          <label className="field">
-            <span className="field__label">Prompt inicial</span>
-            <textarea
-              className="input ai-textarea"
-              value={form.prompt}
-              placeholder="Contala en primera persona, con un giro final que deje al oyente incómodo."
-              onChange={(event) => set("prompt", event.target.value)}
-            />
-          </label>
-
-          <label className="field">
-            <span className="field__label">Elementos principales</span>
-            <textarea
-              className="input ai-textarea"
-              value={form.elements}
-              placeholder="Todo ocurre en un bosque; el suceso principal fue a medianoche; el objeto clave es una linterna."
-              onChange={(event) => set("elements", event.target.value)}
-            />
-            <span className="hint">
-              Hechos base del mundo (escenario, hora, objeto clave). La duración
-              genera {scenesFor(form.minutes)} escenas.
-            </span>
-          </label>
-
-          <div className="story-draft__row">
-            <label className="field">
-              <span className="field__label">Modelo orquestador</span>
-              <select
-                className="input"
-                value={form.orchestrator}
-                onChange={(event) => set("orchestrator", event.target.value)}
-              >
-                {(status?.models || []).map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-                {form.orchestrator && !(status?.models || []).includes(form.orchestrator) && (
-                  <option value={form.orchestrator}>{form.orchestrator}</option>
-                )}
-              </select>
-              <span className="hint">Planifica, revisa y coordina (Nemotron).</span>
-            </label>
-
-            <label className="field">
-              <span className="field__label">Modelo redactor</span>
-              <select
-                className="input"
-                value={form.model}
-                onChange={(event) => set("model", event.target.value)}
-              >
-                {(status?.models || []).map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-                {form.model && !(status?.models || []).includes(form.model) && (
-                  <option value={form.model}>{form.model}</option>
-                )}
-              </select>
-              <span className="hint">Escribe las escenas y las correcciones.</span>
-            </label>
-          </div>
-
-          <div className="card__head">
-            <div>
-              <h2>Participantes</h2>
-              <p className="hint">
-                Las voces que leen la historia. El primero es el narrador.
-              </p>
-            </div>
-            <button className="btn btn--ghost btn--sm" onClick={addParticipant}>
-              + Participante
-            </button>
-          </div>
-
-          {participants.map((item) => (
-            <div className="story-participant" key={item.id}>
-              <input
-                className="input"
-                value={item.name}
-                placeholder="Nombre"
-                onChange={(event) => editParticipant(item.id, "name", event.target.value)}
-              />
-              <select
-                className="input"
-                value={item.gender || ""}
-                onChange={(event) => editParticipant(item.id, "gender", event.target.value)}
-              >
-                <option value="femenino">Femenino</option>
-                <option value="masculino">Masculino</option>
-              </select>
-              <select
-                className="input"
-                value={item.voice}
-                onChange={(event) => editParticipant(item.id, "voice", event.target.value)}
-              >
-                {voiceOptions.map((option) => (
-                  <option key={option.value} value={option.value}>
-                    {option.label}
-                  </option>
-                ))}
-              </select>
-              <select
-                className="input"
-                value={item.role}
-                onChange={(event) => editParticipant(item.id, "role", event.target.value)}
-              >
-                <option value="narrador">Narrador</option>
-                <option value="personaje">Personaje</option>
-              </select>
-              <input
-                className="input"
-                value={item.description || item.personality || ""}
-                placeholder="Descripción del personaje"
-                onChange={(event) => editParticipant(item.id, "description", event.target.value)}
-              />
-              <button
-                className="icon-btn"
-                title="Escuchar esta voz"
-                onClick={() => previewVoice(item.voice)}
-                disabled={Boolean(previewing)}
-              >
-                {previewing === item.voice ? "…" : "▶"}
-              </button>
-              <button
-                className="icon-btn"
-                title="Quitar"
-                onClick={() => removeParticipant(item.id)}
-                disabled={participants.length <= 1}
-              >
-                ✕
-              </button>
-            </div>
-          ))}
-
-          {previewMsg && <p className="hint">{previewMsg}</p>}
-
-          <div className="actions actions--end">
-            {msg && <span className="hint">{msg}</span>}
-            <button className="btn btn--primary" onClick={generate} disabled={running}>
-              {running ? "Generando…" : "Generar historia"}
-            </button>
-          </div>
-        </section>
-      </div>
-
-      <div className="col col--split">
-        <section className="card">
-          <div className="card__head">
-            <div>
-              <h2>Equipo de agentes</h2>
-              <p className="hint">
-                Arquitecto, guionista, crítico de narrativa, validador de personajes y editor.
-              </p>
-            </div>
-            <div className="actions">
-              <button className="btn btn--ghost btn--sm" onClick={openTests}>
-                Tests
-              </button>
-              <span className={`pill pill--sm ${running ? "pill--pending" : "pill--idle"}`}>
-                {running ? `${status?.percent || 0}%` : status?.step === "error" ? "Error" : "En espera"}
+              <span className={`pill pill--sm ${(status?.models || []).length ? "pill--ok" : "pill--bad"}`}>
+                <i className={`dot dot--${(status?.models || []).length ? "ok" : "bad"}`} />
+                Modelos {(status?.models || []).length ? status.models.length : "sin modelos"}
               </span>
-              <button
-                className="icon-btn"
-                onClick={() => setAgentsOpen((open) => !open)}
-                title={agentsOpen ? "Ocultar el equipo" : "Mostrar el equipo"}
-                aria-expanded={agentsOpen}
-              >
-                {agentsOpen ? "▾" : "▸"}
-              </button>
+              <span className={`pill pill--sm ${voiceOptions.length ? "pill--ok" : "pill--warn"}`}>
+                <i className={`dot dot--${voiceOptions.length ? "ok" : "pending"}`} />
+                Voces {voiceOptions.length || "sin cargar"}
+              </span>
+              <span className={`pill pill--sm ${status?.audio?.running ? "pill--pending" : "pill--idle"}`}>
+                <i className={`dot dot--${status?.audio?.running ? "pending" : "idle"}`} />
+                Audio {status?.audio?.running ? "generando" : "listo"}
+              </span>
             </div>
           </div>
 
-          {agentsOpen && running && (
-            <div className="story-progress">
-              <div className="story-progress__bar">
-                <i style={{ width: `${status?.percent || 0}%` }} />
-              </div>
-              <div className="story-progress__meta">
-                <span>
-                  <strong>{status?.step || "agente"}</strong> · {status?.label || "trabajando…"}
-                </span>
-                <span>
-                  {status?.percent || 0}%
-                  {status?.retries ? ` · ${status.retries} reintento(s)` : ""}
-                </span>
-              </div>
-            </div>
-          )}
-
-          {status?.error && <div className="banner banner--bad">{status.error}</div>}
-          {status?.story_id && !running && !status?.error && (
-            <div className="banner banner--ok">
-              Historia guardada como <code>{status.story_id}.json</code>.
-              <button className="btn btn--ghost btn--sm" onClick={() => openStory(status.story_id)}>
-                Ver
-              </button>
-            </div>
-          )}
-
-          {agentsOpen && (
-            <>
-              <div className="story-log">
-                {log.length === 0 && (
-                  <p className="hint">Todavía no generaste ninguna historia.</p>
-                )}
-                {log.map((entry, index) => (
-                  <div className="story-log__item" key={`${entry.at}-${index}`}>
-                    <span className="tag">{entry.agent}</span>
-                    <span>{entry.text}</span>
-                  </div>
-                ))}
-              </div>
-
-              {status?.dir && <p className="hint hint--mono">{status.dir}</p>}
-            </>
-          )}
-        </section>
-
-        <section className="card">
-          <div className="card__head">
-            <div>
-              <h2>Plantillas de historias</h2>
-              <p className="hint">
-                Historias completas para ejecutar y comparar. Cargá una para revisarla
-                o generá la historia con los modelos elegidos.
-              </p>
-            </div>
-          </div>
-
-          {(status?.templates || []).length === 0 && (
-            <p className="hint">El motor todavía no devolvió plantillas.</p>
-          )}
-          <div className="story-grid">
-            {(status?.templates || []).map((item) => (
-              <div className="story-row" key={item.id}>
-                <div>
-                  <strong>{item.label}</strong>
-                  <span className="hint">
-                    {item.category_label || item.category} · {item.minutes} min ·{" "}
-                    {scenesFor(item.minutes)} escenas
-                  </span>
-                  <span className="hint">{item.idea}</span>
-                </div>
-                <div className="actions">
-                  <button
-                    className="btn btn--ghost btn--sm"
-                    onClick={() => loadTemplate(item)}
-                    disabled={running}
-                  >
-                    Cargar
-                  </button>
-                  <button
-                    className="btn btn--primary btn--sm"
-                    onClick={() => runTemplate(item)}
-                    disabled={running}
-                  >
-                    Generar
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="card">
-          <div className="card__head">
-            <div>
-              <h2>Historias guardadas</h2>
-              <p className="hint">
-                {items.length} archivo(s) JSON en disco. Abrí una card para ver cómo se generó.
-              </p>
-            </div>
-            <button className="btn btn--ghost btn--sm" onClick={loadItems}>
-              Actualizar
-            </button>
-          </div>
-
-          {items.length === 0 && <p className="hint">Todavía no hay historias.</p>}
-          <div className="story-grid">
-            {items.map((item) => (
-            <div
-              className="story-row story-row--click"
-              key={item.id}
-              role="button"
-              tabIndex={0}
-              onClick={() => openStory(item.id)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  openStory(item.id);
-                }
+          <div className="actions">
+            <button
+              className="btn btn--ghost"
+              onClick={() => {
+                setTemplatesOpen(true);
+                setMsg("");
               }}
             >
-              <div>
-                <strong>{item.title}</strong>
-                <span className="hint">
-                  {item.category_label} · {item.scenes} escenas · {item.words} palabras ·{" "}
-                  {shortDate(item.created_at)}
-                  {item.minutes ? ` · ${item.minutes} min` : ""}
-                  {item.has_audio ? " · audio listo" : ""}
-                </span>
-              </div>
-              <div className="actions">
-                <button
-                  className="btn btn--ghost btn--sm"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openStory(item.id);
-                  }}
-                >
-                  Ver
-                </button>
-                <button
-                  className="btn btn--danger btn--sm"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    removeStory(item.id);
-                  }}
-                >
-                  Borrar
-                </button>
-              </div>
+              Plantillas
+            </button>
+            <button
+              className="btn btn--primary btn--lg"
+              onClick={() => {
+                setMsg("");
+                setPlanMsg("");
+                setStep(0);
+                setNewOpen(true);
+              }}
+            >
+              + Nueva historia
+            </button>
+          </div>
+        </div>
+
+        {msg && (
+          <p className="hint" style={{ marginTop: 10 }}>
+            {msg}
+          </p>
+        )}
+      </section>
+
+      {/* Equipo de agentes: progreso visible sin abrir otro modal */}
+      <section className="card col--wide story-agents">
+        <div className="card__head">
+          <div>
+            <h2>Equipo de agentes</h2>
+            <p className="hint">
+              Arquitecto, guionista, crítico, validador y editor. El progreso se ve acá.
+            </p>
+          </div>
+          <div className="actions">
+            <button className="btn btn--ghost btn--sm" onClick={openTests}>
+              Tests
+            </button>
+            <span
+              className={`pill pill--sm ${
+                running ? "pill--pending" : status?.step === "error" ? "pill--bad" : "pill--idle"
+              }`}
+            >
+              <i className={`dot dot--${running ? "pending" : status?.step === "error" ? "bad" : "idle"}`} />
+              {running
+                ? `${status?.percent || 0}%`
+                : status?.step === "error"
+                  ? "Error"
+                  : "En espera"}
+            </span>
+          </div>
+        </div>
+
+        <div className="story-progress">
+          <div className="story-progress__bar">
+            <i style={{ width: `${running ? status?.percent || 0 : status?.story_id ? 100 : 0}%` }} />
+          </div>
+          <div className="story-progress__meta">
+            <span>
+              <strong>{running ? status?.step || "agente" : status?.story_id ? "Terminado" : "Sin actividad"}</strong>
+              {" · "}
+              {running
+                ? status?.label || "trabajando…"
+                : status?.story_id
+                  ? `Historia ${status.story_id}.json guardada`
+                  : "Todavía no generaste ninguna historia."}
+            </span>
+            <span>
+              {running ? `${status?.percent || 0}%` : ""}
+              {status?.retries ? ` · ${status.retries} reintento(s)` : ""}
+            </span>
+          </div>
+        </div>
+
+        {status?.error && <div className="banner banner--bad">{status.error}</div>}
+        {status?.story_id && !running && !status?.error && (
+          <div className="banner banner--ok">
+            Historia guardada como <code>{status.story_id}.json</code>.
+            <button className="btn btn--ghost btn--sm" onClick={() => openStory(status.story_id)}>
+              Ver
+            </button>
+          </div>
+        )}
+
+        <div className="story-log story-log--compact">
+          {log.length === 0 && <p className="hint">Los pasos de cada agente aparecen acá.</p>}
+          {log.slice(-4).map((entry, index) => (
+            <div className="story-log__item" key={`${entry.at}-${index}`}>
+              <span className="tag">{entry.agent}</span>
+              <span>{entry.text}</span>
             </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Historias guardadas en un grid de cards con preview */}
+      <section className="card col--wide">
+        <div className="card__head">
+          <div>
+            <h2>Historias ({items.length})</h2>
+            <p className="hint">
+              {items.length} archivo(s) JSON en disco. Abrí una card para ver cómo se generó.
+            </p>
+          </div>
+          <button className="btn btn--ghost btn--sm" onClick={loadItems}>
+            Actualizar
+          </button>
+        </div>
+
+        {items.length === 0 ? (
+          <p className="hint">
+            Todavía no hay historias. Tocá <strong>+ Nueva historia</strong> para crear la primera.
+          </p>
+        ) : (
+          <div className="roblox-projects">
+            {storyCards.map((item) => (
+              <article
+                className="roblox-project story-card"
+                key={item.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => openStory(item.id)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    openStory(item.id);
+                  }
+                }}
+              >
+                <div className="roblox-project__thumb story-card__thumb">
+                  <span className="story-card__initial">
+                    {(item.title || "?").trim().charAt(0).toUpperCase()}
+                  </span>
+                  <span className="pill pill--sm roblox-project__badge pill--idle">
+                    {item.category_label || "Historia"}
+                  </span>
+                  {item.has_audio && (
+                    <span className="pill pill--sm pill--ok story-card__audio">Audio listo</span>
+                  )}
+                </div>
+
+                <div className="roblox-project__meta">
+                  <strong>{item.title}</strong>
+                  {item.excerpt && <p className="story-card__excerpt">{item.excerpt}</p>}
+                  <span className="hint">
+                    {item.scenes} escenas · {item.words} palabras
+                    {item.minutes ? ` · ${item.minutes} min` : ""}
+                  </span>
+                  <span className="hint">{shortDate(item.created_at)}</span>
+                </div>
+
+                <div className="actions" style={{ marginTop: "auto" }}>
+                  <button
+                    className="btn btn--secondary btn--sm"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      openStory(item.id);
+                    }}
+                  >
+                    Abrir
+                  </button>
+                  <button
+                    className="btn btn--danger btn--sm"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      removeStory(item.id);
+                    }}
+                  >
+                    Borrar
+                  </button>
+                </div>
+              </article>
             ))}
           </div>
-        </section>
-      </div>
+        )}
+      </section>
+
+      {/* Modal: nueva historia en pasos */}
+      {newOpen && (
+        <div className="modal" onClick={() => setNewOpen(false)}>
+          <div className="modal__panel modal__panel--wide" onClick={(e) => e.stopPropagation()}>
+            <div className="modal__head">
+              <div>
+                <h2>Nueva historia</h2>
+                <p className="hint">
+                  Paso {step + 1} de {NEW_STEPS.length} · {NEW_STEPS[step].title}
+                </p>
+              </div>
+              <button className="btn btn--ghost btn--sm" onClick={() => setNewOpen(false)}>
+                Cerrar
+              </button>
+            </div>
+
+            <div className="roblox-tabs">
+              {NEW_STEPS.map((item, index) => (
+                <button
+                  key={item.id}
+                  className={`roblox-tab ${step === index ? "roblox-tab--active" : ""}`}
+                  onClick={() => setStep(index)}
+                >
+                  <i className={`dot ${index < step ? "dot--ok" : index === step ? "dot--pending" : "dot--idle"}`} />
+                  <span>
+                    {index + 1}. {item.title}
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <div className="modal__body">
+              {step === 0 && (
+                <>
+                  <label className="field">
+                    <span className="field__label">Tu idea</span>
+                    <textarea
+                      className="input ai-textarea"
+                      value={form.idea}
+                      placeholder="Una chica empieza a escuchar sonidos detrás de su espejo."
+                      onChange={(event) => set("idea", event.target.value)}
+                    />
+                    <span className="hint">
+                      El orquestador completa título, descripción, prompt inicial, escenas y
+                      participantes. La categoría queda como la elegiste.
+                    </span>
+                  </label>
+
+                  <div className="story-draft__row">
+                    <label className="field">
+                      <span className="field__label">Categoría</span>
+                      <div className="field__row">
+                        <select
+                          className="input"
+                          value={form.category}
+                          onChange={(event) => set("category", event.target.value)}
+                        >
+                          {(categories.length
+                            ? categories
+                            : [
+                                { id: "terror", label: "Terror" },
+                                { id: "reddit", label: "Historias de Reddit" },
+                              ]
+                          ).map((item) => (
+                            <option key={item.id} value={item.id}>
+                              {item.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="btn btn--ghost btn--sm"
+                          onClick={startCategories}
+                          title="Editar las categorías y sus consignas"
+                        >
+                          Categorías
+                        </button>
+                      </div>
+                    </label>
+
+                    <label className="field">
+                      <span className="field__label">Duración (minutos)</span>
+                      <input
+                        className="input"
+                        type="number"
+                        min="1"
+                        max={MAX_STORY_MINUTES}
+                        step="1"
+                        value={form.minutes}
+                        onChange={(event) => set("minutes", event.target.value)}
+                      />
+                      <span className="hint">
+                        ≈ {scenesFor(form.minutes)} escenas para {Number(form.minutes) || 1} min de
+                        narración.
+                      </span>
+                    </label>
+                  </div>
+
+                  <div className="actions actions--end">
+                    {planMsg && <span className="hint">{planMsg}</span>}
+                    <button
+                      className="btn btn--primary btn--sm"
+                      onClick={generateDraft}
+                      disabled={planning || running}
+                    >
+                      {planning ? "Planificando…" : "Generar borrador"}
+                    </button>
+                  </div>
+
+                  {planSteps.length > 0 && (
+                    <div className="story-log">
+                      {planSteps.map((entry, index) => (
+                        <div className="story-log__item" key={`plan-${index}`}>
+                          <span className="tag">{entry.agent}</span>
+                          <span>{entry.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
+              {step === 1 && (
+                <>
+                  <label className="field">
+                    <span className="field__label">Título</span>
+                    <input
+                      className="input"
+                      value={form.title}
+                      placeholder="La casa de al lado"
+                      onChange={(event) => set("title", event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span className="field__label">Descripción de la historia</span>
+                    <textarea
+                      className="input ai-textarea"
+                      value={form.description}
+                      placeholder="Un hombre vuelve al pueblo donde creció y descubre que nadie recuerda a su hermano."
+                      onChange={(event) => set("description", event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span className="field__label">Prompt inicial</span>
+                    <textarea
+                      className="input ai-textarea"
+                      value={form.prompt}
+                      placeholder="Contala en primera persona, con un giro final que deje al oyente incómodo."
+                      onChange={(event) => set("prompt", event.target.value)}
+                    />
+                  </label>
+
+                  <label className="field">
+                    <span className="field__label">Elementos principales</span>
+                    <textarea
+                      className="input ai-textarea"
+                      value={form.elements}
+                      placeholder="Todo ocurre en un bosque; el suceso principal fue a medianoche; el objeto clave es una linterna."
+                      onChange={(event) => set("elements", event.target.value)}
+                    />
+                    <span className="hint">
+                      Hechos base del mundo (escenario, hora, objeto clave). La duración genera{" "}
+                      {scenesFor(form.minutes)} escenas.
+                    </span>
+                  </label>
+                </>
+              )}
+
+              {step === 2 && (
+                <>
+                  <div className="card__head" style={{ padding: 0 }}>
+                    <div>
+                      <span className="field__label">Participantes</span>
+                      <p className="hint">Las voces que leen la historia. El primero es el narrador.</p>
+                    </div>
+                    <button className="btn btn--ghost btn--sm" onClick={addParticipant}>
+                      + Participante
+                    </button>
+                  </div>
+
+                  {participants.map((item) => (
+                    <div className="story-participant" key={item.id}>
+                      <input
+                        className="input"
+                        value={item.name}
+                        placeholder="Nombre"
+                        onChange={(event) => editParticipant(item.id, "name", event.target.value)}
+                      />
+                      <select
+                        className="input"
+                        value={item.gender || ""}
+                        onChange={(event) => editParticipant(item.id, "gender", event.target.value)}
+                      >
+                        <option value="femenino">Femenino</option>
+                        <option value="masculino">Masculino</option>
+                      </select>
+                      <select
+                        className="input"
+                        value={item.voice}
+                        onChange={(event) => editParticipant(item.id, "voice", event.target.value)}
+                      >
+                        {voiceOptions.map((option) => (
+                          <option key={option.value} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        className="input"
+                        value={item.role}
+                        onChange={(event) => editParticipant(item.id, "role", event.target.value)}
+                      >
+                        <option value="narrador">Narrador</option>
+                        <option value="personaje">Personaje</option>
+                      </select>
+                      <input
+                        className="input"
+                        value={item.description || item.personality || ""}
+                        placeholder="Descripción del personaje"
+                        onChange={(event) => editParticipant(item.id, "description", event.target.value)}
+                      />
+                      <button
+                        className="icon-btn"
+                        title="Escuchar esta voz"
+                        onClick={() => previewVoice(item.voice)}
+                        disabled={Boolean(previewing)}
+                      >
+                        {previewing === item.voice ? "…" : "▶"}
+                      </button>
+                      <button
+                        className="icon-btn"
+                        title="Quitar"
+                        onClick={() => removeParticipant(item.id)}
+                        disabled={participants.length <= 1}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+
+                  {previewMsg && <p className="hint">{previewMsg}</p>}
+                </>
+              )}
+
+              {step === 3 && (
+                <>
+                  <div className="story-draft__row">
+                    <label className="field">
+                      <span className="field__label">Modelo orquestador</span>
+                      <select
+                        className="input"
+                        value={form.orchestrator}
+                        onChange={(event) => set("orchestrator", event.target.value)}
+                      >
+                        {(status?.models || []).map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                        {form.orchestrator && !(status?.models || []).includes(form.orchestrator) && (
+                          <option value={form.orchestrator}>{form.orchestrator}</option>
+                        )}
+                      </select>
+                      <span className="hint">Planifica, revisa y coordina.</span>
+                    </label>
+
+                    <label className="field">
+                      <span className="field__label">Modelo redactor</span>
+                      <select
+                        className="input"
+                        value={form.model}
+                        onChange={(event) => set("model", event.target.value)}
+                      >
+                        {(status?.models || []).map((name) => (
+                          <option key={name} value={name}>
+                            {name}
+                          </option>
+                        ))}
+                        {form.model && !(status?.models || []).includes(form.model) && (
+                          <option value={form.model}>{form.model}</option>
+                        )}
+                      </select>
+                      <span className="hint">Escribe las escenas y las correcciones.</span>
+                    </label>
+                  </div>
+
+                  <div className="story-info">
+                    <div className="story-info__row">
+                      <span>Categoría</span>
+                      <span>
+                        {(categories.find((item) => item.id === form.category) || {}).label ||
+                          form.category}
+                      </span>
+                    </div>
+                    <div className="story-info__row">
+                      <span>Duración</span>
+                      <span>
+                        {Number(form.minutes) || 3} min · {scenesFor(form.minutes)} escenas
+                      </span>
+                    </div>
+                    <div className="story-info__row">
+                      <span>Participantes</span>
+                      <span>{participants.length}</span>
+                    </div>
+                    <div className="story-info__row">
+                      <span>Idea</span>
+                      <span>{form.idea || "—"}</span>
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {msg && <p className="error">{msg}</p>}
+
+              <div className="actions actions--end">
+                <button
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => setStep((prev) => Math.max(0, prev - 1))}
+                  disabled={step === 0}
+                >
+                  Atrás
+                </button>
+                {step < NEW_STEPS.length - 1 ? (
+                  <button
+                    className="btn btn--primary btn--sm"
+                    onClick={() => setStep((prev) => Math.min(NEW_STEPS.length - 1, prev + 1))}
+                  >
+                    Siguiente
+                  </button>
+                ) : (
+                  <button className="btn btn--primary" onClick={generate} disabled={running}>
+                    {running ? "Generando…" : "Generar historia"}
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: plantillas de historias */}
+      {templatesOpen && (
+        <div className="modal" onClick={() => setTemplatesOpen(false)}>
+          <div className="modal__panel modal__panel--narrow" onClick={(e) => e.stopPropagation()}>
+            <div className="modal__head">
+              <div>
+                <h2>Plantillas de historias</h2>
+                <p className="hint">
+                  Historias completas para ejecutar y comparar. Cargá una para revisarla en el
+                  formulario o generá la historia con los modelos elegidos.
+                </p>
+              </div>
+              <button className="btn btn--ghost btn--sm" onClick={() => setTemplatesOpen(false)}>
+                Cerrar
+              </button>
+            </div>
+
+            <div className="modal__body">
+              {(status?.templates || []).length === 0 && (
+                <p className="hint">El motor todavía no devolvió plantillas.</p>
+              )}
+              {(status?.templates || []).map((item) => (
+                <div className="map__row" key={item.id}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <strong>{item.label}</strong>
+                    <p className="hint" style={{ margin: "2px 0 0" }}>
+                      {item.category_label || item.category} · {item.minutes} min ·{" "}
+                      {scenesFor(item.minutes)} escenas
+                    </p>
+                    <p className="hint" style={{ margin: "2px 0 0" }}>
+                      {item.idea}
+                    </p>
+                  </div>
+                  <div className="actions">
+                    <button
+                      className="btn btn--ghost btn--sm"
+                      onClick={() => {
+                        loadTemplate(item);
+                        setStep(3);
+                        setNewOpen(true);
+                        setTemplatesOpen(false);
+                      }}
+                      disabled={running}
+                    >
+                      Cargar
+                    </button>
+                    <button
+                      className="btn btn--primary btn--sm"
+                      onClick={() => runTemplate(item)}
+                      disabled={running}
+                    >
+                      Generar
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {catOpen && (
         <div
@@ -1077,8 +1263,8 @@ export default function Creator({ enginePort, engine }) {
               <div>
                 <h2>Tests del creador</h2>
                 <p className="hint">
-                  Cada botón ejecuta una prueba y muestra el resultado, el tiempo, los
-                  modelos y los prompts usados.
+                  Cada botón ejecuta una prueba y muestra el resultado, el tiempo, los modelos y
+                  los prompts usados.
                 </p>
               </div>
               <button className="btn btn--ghost btn--sm" onClick={() => setTestsOpen(false)}>
@@ -1105,9 +1291,7 @@ export default function Creator({ enginePort, engine }) {
                       </div>
                       <div className="actions">
                         {run && (
-                          <span
-                            className={`pill pill--sm ${run.ok ? "pill--ok" : "pill--bad"}`}
-                          >
+                          <span className={`pill pill--sm ${run.ok ? "pill--ok" : "pill--bad"}`}>
                             {run.ok ? "OK" : "Falla"}
                           </span>
                         )}

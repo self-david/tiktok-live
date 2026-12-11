@@ -7,9 +7,7 @@ const SECTIONS = [
   { id: "animaciones", label: "Animaciones" },
   { id: "sonidos", label: "Sonidos" },
   { id: "audio", label: "Audio" },
-  { id: "ia", label: "Ollama / IA" },
-  { id: "groq", label: "Groq (API)" },
-  { id: "gemini", label: "Gemini (API)" },
+  { id: "ia", label: "IA" },
   { id: "voz", label: "Voz" },
   { id: "general", label: "General" },
 ];
@@ -69,6 +67,7 @@ export default function Settings({
   const [aiTest, setAiTest] = useState("");
   const [aiTesting, setAiTesting] = useState(false);
   const [aiActionMsg, setAiActionMsg] = useState("");
+  const [providerModal, setProviderModal] = useState("");
   const [groq, setGroq] = useState(null);
   const [groqName, setGroqName] = useState("");
   const [groqKey, setGroqKey] = useState("");
@@ -562,17 +561,13 @@ export default function Settings({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, ttsDownload.running, enginePort]);
 
+  // Groq y Gemini comparten la vista IA: se consultan al entrar y al abrir su modal.
   useEffect(() => {
-    if (section !== "groq") return undefined;
+    if (section !== "ia" && !providerModal) return undefined;
     loadGroqStatus();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, enginePort]);
-
-  useEffect(() => {
-    if (section !== "gemini") return undefined;
     loadGeminiStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, enginePort]);
+  }, [section, providerModal, enginePort]);
 
   useEffect(() => {
     if (section !== "ia") return undefined;
@@ -948,14 +943,14 @@ export default function Settings({
       )}
 
       {section === "ia" && (
+        <>
         <section className="card settings-card">
           <div className="card__head">
             <div>
-              <h2>Ollama · IA conversacional</h2>
+              <h2>IA · proveedor y modelo</h2>
               <p className="hint">
-                Lee comentarios, entradas y regalos del LIVE y genera respuestas breves con un
-                modelo local. El texto aparece en el overlay y en el panel; no se publica en el
-                chat de TikTok.
+                Un solo lugar para los tres proveedores. Elegí uno y configurá sus keys en el
+                modal. El que uses también escribe en Creador y Roblox.
               </p>
             </div>
             <span className={`pill pill--sm pill--${aiTone}`}>
@@ -964,186 +959,123 @@ export default function Settings({
             </span>
           </div>
 
-          <div className="field">
-            <span className="field__label">Proveedor de IA</span>
-            <div className="actions">
-              {[
-                ["local", "Local (Ollama)"],
-                ["groq", "Groq (API)"],
-                ["gemini", "Gemini (API)"],
-              ].map(([id, label]) => (
+          <div className="provider-grid">
+            <article className={`provider-card ${aiProvider === "local" ? "provider-card--active" : ""}`}>
+              <div className="provider-card__head">
+                <strong>Local (Ollama)</strong>
+                <span className={`pill pill--sm pill--${aiRunning ? "ok" : aiInstalled || aiStale ? "warn" : "bad"}`}>
+                  <i className={`dot dot--${aiRunning ? "ok" : aiInstalled || aiStale ? "pending" : "bad"}`} />
+                  {aiLoading && !aiStatus ? "…" : aiRunning ? "Activo" : aiInstalled ? "Sin servicio" : aiRemote ? "Sin conexión" : "No instalado"}
+                </span>
+              </div>
+              <p className="hint">
+                {aiStatus?.models?.length
+                  ? `${aiStatus.models.length} modelo(s) instalados`
+                  : "Gratis y sin internet. Necesita Ollama instalado."}
+              </p>
+              <div className="actions">
                 <button
-                  key={id}
-                  className={`btn btn--sm ${
-                    aiProvider === id ? "btn--primary" : "btn--secondary"
-                  }`}
-                  onClick={() => setProvider(id)}
+                  className={`btn btn--sm ${aiProvider === "local" ? "btn--primary" : "btn--secondary"}`}
+                  onClick={() => setProvider("local")}
                 >
-                  {label}
+                  {aiProvider === "local" ? "En uso" : "Usar"}
                 </button>
-              ))}
-            </div>
-            <span className="hint">
-              Elige quién responde en el LIVE. Las keys de Groq y Gemini se cargan en sus
-              pestañas y quedan solo en el motor.
-            </span>
+                <button className="btn btn--ghost btn--sm" onClick={() => setProviderModal("local")}>
+                  Configurar
+                </button>
+              </div>
+            </article>
+
+            <article className={`provider-card ${aiProvider === "groq" ? "provider-card--active" : ""}`}>
+              <div className="provider-card__head">
+                <strong>Groq (API)</strong>
+                <span className={`pill pill--sm pill--${groq?.configured ? "ok" : "idle"}`}>
+                  <i className={`dot dot--${groq?.configured ? "ok" : "idle"}`} />
+                  {groq ? `${groq.keys?.length || 0} key(s)` : "…"}
+                </span>
+              </div>
+              <p className="hint">
+                {groq?.models?.length
+                  ? `${groq.models.length} modelos en la nube`
+                  : "Rápido y sin gastar CPU. Necesita una key."}
+              </p>
+              <div className="actions">
+                <button
+                  className={`btn btn--sm ${aiProvider === "groq" ? "btn--primary" : "btn--secondary"}`}
+                  onClick={() => setProvider("groq")}
+                >
+                  {aiProvider === "groq" ? "En uso" : "Usar"}
+                </button>
+                <button className="btn btn--ghost btn--sm" onClick={() => setProviderModal("groq")}>
+                  Configurar
+                </button>
+              </div>
+            </article>
+
+            <article className={`provider-card ${aiProvider === "gemini" ? "provider-card--active" : ""}`}>
+              <div className="provider-card__head">
+                <strong>Gemini (API)</strong>
+                <span className={`pill pill--sm pill--${gemini?.configured ? "ok" : "idle"}`}>
+                  <i className={`dot dot--${gemini?.configured ? "ok" : "idle"}`} />
+                  {gemini ? `${gemini.keys?.length || 0} key(s)` : "…"}
+                </span>
+              </div>
+              <p className="hint">
+                {gemini?.models?.length
+                  ? `${gemini.models.length} modelos en la nube`
+                  : "API de Google. Necesita una key."}
+              </p>
+              <div className="actions">
+                <button
+                  className={`btn btn--sm ${aiProvider === "gemini" ? "btn--primary" : "btn--secondary"}`}
+                  onClick={() => setProvider("gemini")}
+                >
+                  {aiProvider === "gemini" ? "En uso" : "Usar"}
+                </button>
+                <button className="btn btn--ghost btn--sm" onClick={() => setProviderModal("gemini")}>
+                  Configurar
+                </button>
+              </div>
+            </article>
           </div>
 
           {!aiStatus && aiError && (
             <div className="ai-warning ai-warning--bad">{aiError}</div>
           )}
 
-          {aiStale && (
-            <>
-              <div className="ai-warning">
-                <strong>El motor que está corriendo es anterior a esta versión.</strong> No
-                informa el estado de Ollama, así que no podemos confirmar si está instalado.
-                Cerrá y volvé a abrir la app para que arranque el motor nuevo.
-              </div>
-              <div className="actions">
-                <button className="btn btn--ghost" onClick={() => loadAiStatus(ai.base_url)}>
-                  Reintentar
-                </button>
-              </div>
-            </>
-          )}
-
-          {aiNeedsInstall && (
-            <>
-              <div className="ai-warning ai-warning--bad">
-                <strong>Ollama no está instalado.</strong> La IA local necesita Ollama para
-                correr el modelo. Descargalo, instalalo y abrí la app antes de probar.
-              </div>
-              <div className="actions">
-                <button className="btn btn--primary" onClick={openOllamaInstall}>
-                  Descargar Ollama
-                </button>
-                <button className="btn btn--ghost" onClick={() => loadAiStatus(ai.base_url)}>
-                  Ya lo instalé, reintentar
-                </button>
-                <a
-                  className="link"
-                  href="https://ollama.com/download"
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  ollama.com/download
-                </a>
-              </div>
-            </>
-          )}
-
-          {aiStatus && !aiNeedsInstall && !aiRunning && (
-            <>
-              <div className="ai-warning">
-                {aiStatus.error || "Ollama está instalado pero el servicio no responde."}
-                <br />
-                Abrí Ollama (o ejecutá <code>ollama serve</code>) y volvé a reintentar.
-              </div>
-              <div className="actions">
-                <button className="btn btn--primary" onClick={() => loadAiStatus(ai.base_url)}>
-                  Reintentar conexión
-                </button>
-                <button className="btn btn--ghost" onClick={openOllamaInstall}>
-                  Descargar / reinstalar
-                </button>
-              </div>
-            </>
-          )}
-
-          {aiRunning && (
-            <>
-              <div className="ai-status-grid">
-                <div className="ai-status">
-                  <span>Servicio</span>
-                  <strong>{aiStatus.version || "Ollama activo"}</strong>
-                </div>
-                <div className="ai-status">
-                  <span>Modelos instalados</span>
-                  <strong>{aiStatus.models?.length || 0}</strong>
-                </div>
-                <div className="ai-status">
-                  <span>Endpoint</span>
-                  <strong>{aiStatus.base_url}</strong>
-                </div>
-              </div>
-
-              <label className="field">
-                <span className="field__label">Modelo</span>
-                <div className="ai-model-row">
-                  <input
-                    className="input"
-                    list="ollama-models"
-                    value={ai.model || ""}
-                    placeholder="nemotron-3.5-bolt:e4b"
-                    spellCheck="false"
-                    onChange={(event) => set("ai.model", event.target.value)}
-                  />
-                  <datalist id="ollama-models">
-                    {aiModelOptions.map((model) => (
-                      <option key={model} value={model} />
-                    ))}
-                  </datalist>
-                  <button
-                    className="btn btn--ghost btn--sm"
-                    onClick={() => loadAiStatus(ai.base_url)}
-                    disabled={aiLoading}
-                  >
-                    Actualizar
-                  </button>
-                </div>
-                <span className="hint">
-                  Podés usar cualquier modelo instalado, un tag de Ollama o un modelo
-                  groq/… o gemini/… (pide una key en su pestaña).
-                  {aiModelOptions.length
-                    ? ` Disponibles: ${aiModelOptions.slice(0, 4).join(", ")}${
-                        aiModelOptions.length > 4 ? "…" : ""
-                      }`
-                    : ""}
-                </span>
-              </label>
-
-              {!aiCloud && !aiStatus.model_present && (
-                <div className="ai-warning">
-                  El modelo <code>{ai.model || aiStatus.model}</code> no está descargado.
-                  {aiPull.running
-                    ? " La descarga está en curso."
-                    : " Descargalo una vez y queda disponible offline."}
-                </div>
-              )}
-
-              {(aiPull.running || aiPull.status === "error" || aiPull.status === "listo") && (
-                <div className="field">
-                  <span className="field__label">
-                    Descarga del modelo {aiPull.running ? `${aiPull.percent || 0}%` : ""}
-                  </span>
-                  {aiPull.running && (
-                    <div className="ai-progress">
-                      <i style={{ width: `${Math.max(2, aiPull.percent || 0)}%` }} />
-                    </div>
-                  )}
-                  <span className="hint">
-                    {aiPull.error
-                      ? `Error: ${aiPull.error}`
-                      : aiPull.running
-                        ? `${aiPull.status || "descargando"} · ${formatBytes(
-                            aiPull.completed
-                          )} / ${formatBytes(aiPull.total)}`
-                        : aiPull.status === "listo"
-                          ? "Modelo descargado ✓"
-                          : ""}
-                  </span>
-                </div>
-              )}
-              {!aiCloud && !aiPull.running && !aiStatus.model_present && (
-                <div className="actions">
-                  <button className="btn btn--secondary btn--sm" onClick={pullAiModel}>
-                    Descargar modelo
-                  </button>
-                </div>
-              )}
-            </>
-          )}
+          <label className="field">
+            <span className="field__label">Modelo para el co-host del LIVE</span>
+            <div className="ai-model-row">
+              <input
+                className="input"
+                list="ollama-models"
+                value={ai.model || ""}
+                placeholder="nemotron-3.5-bolt:e4b"
+                spellCheck="false"
+                onChange={(event) => set("ai.model", event.target.value)}
+              />
+              <datalist id="ollama-models">
+                {aiModelOptions.map((model) => (
+                  <option key={model} value={model} />
+                ))}
+              </datalist>
+              <button
+                className="btn btn--ghost btn--sm"
+                onClick={() => loadAiStatus(ai.base_url)}
+                disabled={aiLoading}
+              >
+                Actualizar
+              </button>
+            </div>
+            <span className="hint">
+              El modelo toma el prefijo del proveedor elegido.
+              {aiModelOptions.length
+                ? ` Disponibles: ${aiModelOptions.slice(0, 4).join(", ")}${
+                    aiModelOptions.length > 4 ? "…" : ""
+                  }`
+                : ""}
+            </span>
+          </label>
 
           <label className="check-row">
             <input
@@ -1152,18 +1084,6 @@ export default function Settings({
               onChange={(event) => set("ai.enabled", event.target.checked)}
             />
             <span>Responder en el LIVE (leer entradas y generar texto)</span>
-          </label>
-
-          <label className="field">
-            <span className="field__label">URL de Ollama</span>
-            <input
-              className="input"
-              value={ai.base_url || ""}
-              placeholder="http://127.0.0.1:11434"
-              spellCheck="false"
-              onChange={(event) => set("ai.base_url", event.target.value)}
-            />
-            <span className="hint">Por defecto corre en 127.0.0.1:11434.</span>
           </label>
 
           <label className="field">
@@ -1286,189 +1206,329 @@ export default function Settings({
             TikTok.
           </p>
         </section>
-      )}
 
-      {section === "groq" && (
-        <section className="card settings-card">
-          <div className="card__head">
-            <div>
-              <h2>Groq · API keys</h2>
-              <p className="hint">
-                Groq responde por internet y no gasta CPU. Podés guardar varias keys con un
-                nombre: cada pedido usa la siguiente para repartir la carga. Si una key falla,
-                se prueba con las demás.
-              </p>
-            </div>
-            <span className={`pill pill--sm pill--${groq?.configured ? "ok" : "idle"}`}>
-              <i className={`dot dot--${groq?.configured ? "ok" : "idle"}`} />
-              {groq ? `${groq.keys?.length || 0} key(s)` : "Consultando…"}
-            </span>
-          </div>
-
-          {(groq?.keys || []).length === 0 && (
-            <div className="ai-warning">
-              Todavía no hay keys. Las keys de Groq se piden en console.groq.com/keys.
-            </div>
-          )}
-
-          <div className="map">
-            {(groq?.keys || []).map((item) => (
-              <div className="map__row" key={item.name}>
-                <strong style={{ minWidth: 120 }}>{item.name}</strong>
-                <span className="hint hint--mono">{item.masked}</span>
-                <button
-                  className="btn btn--ghost btn--sm"
-                  onClick={() => removeGroqKey(item.name)}
-                  disabled={groqBusy}
-                >
-                  Quitar
+        {providerModal === "local" && (
+          <div className="modal" onClick={() => setProviderModal("")}>
+            <div className="modal__panel" onClick={(event) => event.stopPropagation()}>
+              <div className="modal__head">
+                <div>
+                  <h2>Ollama · IA local</h2>
+                  <p className="hint">
+                    Corre en tu equipo, sin internet. Instalá Ollama y bajá un modelo una sola vez.
+                  </p>
+                </div>
+                <button className="btn btn--ghost btn--sm" onClick={() => setProviderModal("")}>
+                  Cerrar
                 </button>
               </div>
-            ))}
-          </div>
 
-          <div className="story-draft__row">
-            <label className="field">
-              <span className="field__label">Nombre</span>
-              <input
-                className="input"
-                value={groqName}
-                placeholder="Cuenta principal"
-                onChange={(event) => setGroqName(event.target.value)}
-              />
-            </label>
-            <label className="field">
-              <span className="field__label">API key</span>
-              <input
-                className="input"
-                type="password"
-                value={groqKey}
-                placeholder="gsk_…"
-                spellCheck="false"
-                autoComplete="off"
-                onChange={(event) => setGroqKey(event.target.value)}
-              />
-            </label>
-          </div>
+              <div className="modal__body">
+                <div className="ai-status-grid">
+                  <div className="ai-status">
+                    <span>Servicio</span>
+                    <strong>{aiRunning ? aiStatus.version || "Ollama activo" : aiTooltip}</strong>
+                  </div>
+                  <div className="ai-status">
+                    <span>Modelos instalados</span>
+                    <strong>{aiStatus?.models?.length || 0}</strong>
+                  </div>
+                  <div className="ai-status">
+                    <span>Endpoint</span>
+                    <strong>{aiStatus?.base_url || ai.base_url}</strong>
+                  </div>
+                </div>
 
-          <div className="actions">
-            <button className="btn btn--primary btn--sm" onClick={addGroqKey} disabled={groqBusy}>
-              {groqBusy ? "Guardando…" : "Agregar key"}
-            </button>
-            <button
-              className="btn btn--secondary btn--sm"
-              onClick={testGroq}
-              disabled={groqBusy || !(groq?.models || []).length}
-            >
-              Probar respuesta
-            </button>
-          </div>
+                {aiStale && (
+                  <div className="ai-warning">
+                    <strong>El motor que está corriendo es anterior a esta versión.</strong> No
+                    informa el estado de Ollama. Cerrá y volvé a abrir la app para que arranque el
+                    motor nuevo.
+                  </div>
+                )}
 
-          {groqMsg && <p className="hint">{groqMsg}</p>}
-          {groqTest && (
-            <div className="ai-result">
-              <span>Respuesta generada</span>
-              {groqTest}
-            </div>
-          )}
-          <p className="hint">
-            Modelos disponibles: {(groq?.models || []).slice(0, 6).join(", ") || "—"}. Se
-            eligen en Creador y Roblox con el prefijo groq/. Las keys quedan solo en el motor
-            y nunca se muestran completas.
-          </p>
-        </section>
-      )}
+                {aiNeedsInstall && (
+                  <>
+                    <div className="ai-warning ai-warning--bad">
+                      <strong>Ollama no está instalado.</strong> La IA local necesita Ollama para
+                      correr el modelo.
+                    </div>
+                    <div className="actions">
+                      <button className="btn btn--primary" onClick={openOllamaInstall}>
+                        Descargar Ollama
+                      </button>
+                      <a
+                        className="link"
+                        href="https://ollama.com/download"
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        ollama.com/download
+                      </a>
+                    </div>
+                  </>
+                )}
 
+                {aiStatus && !aiNeedsInstall && !aiRunning && (
+                  <div className="ai-warning">
+                    {aiStatus.error || "Ollama está instalado pero el servicio no responde."}
+                    <br />
+                    Abrí Ollama (o ejecutá <code>ollama serve</code>) y reintentá.
+                  </div>
+                )}
 
-      {section === "gemini" && (
-        <section className="card settings-card">
-          <div className="card__head">
-            <div>
-              <h2>Gemini · API keys</h2>
-              <p className="hint">
-                Gemini responde por internet con la API de Google. Podés guardar varias keys
-                con un nombre: cada pedido usa la siguiente para repartir la carga. Si una key
-                falla, se prueba con las demás.
-              </p>
-            </div>
-            <span className={`pill pill--sm pill--${gemini?.configured ? "ok" : "idle"}`}>
-              <i className={`dot dot--${gemini?.configured ? "ok" : "idle"}`} />
-              {gemini ? `${gemini.keys?.length || 0} key(s)` : "Consultando…"}
-            </span>
-          </div>
+                <label className="field">
+                  <span className="field__label">URL de Ollama</span>
+                  <input
+                    className="input"
+                    value={ai.base_url || ""}
+                    placeholder="http://127.0.0.1:11434"
+                    spellCheck="false"
+                    onChange={(event) => set("ai.base_url", event.target.value)}
+                  />
+                  <span className="hint">Por defecto corre en 127.0.0.1:11434.</span>
+                </label>
 
-          {(gemini?.keys || []).length === 0 && (
-            <div className="ai-warning">
-              Todavía no hay keys. Las keys de Gemini se piden en aistudio.google.com/apikey.
-            </div>
-          )}
+                {aiRunning && !aiCloud && !aiStatus.model_present && (
+                  <div className="ai-warning">
+                    El modelo <code>{ai.model || aiStatus.model}</code> no está descargado.
+                    {aiPull.running
+                      ? " La descarga está en curso."
+                      : " Descargalo una vez y queda disponible offline."}
+                  </div>
+                )}
 
-          <div className="map">
-            {(gemini?.keys || []).map((item) => (
-              <div className="map__row" key={item.name}>
-                <strong style={{ minWidth: 120 }}>{item.name}</strong>
-                <span className="hint hint--mono">{item.masked}</span>
-                <button
-                  className="btn btn--ghost btn--sm"
-                  onClick={() => removeGeminiKey(item.name)}
-                  disabled={geminiBusy}
-                >
-                  Quitar
-                </button>
+                {(aiPull.running || aiPull.status === "error" || aiPull.status === "listo") && (
+                  <div className="field">
+                    <span className="field__label">
+                      Descarga del modelo {aiPull.running ? `${aiPull.percent || 0}%` : ""}
+                    </span>
+                    {aiPull.running && (
+                      <div className="ai-progress">
+                        <i style={{ width: `${Math.max(2, aiPull.percent || 0)}%` }} />
+                      </div>
+                    )}
+                    <span className="hint">
+                      {aiPull.error
+                        ? `Error: ${aiPull.error}`
+                        : aiPull.running
+                          ? `${aiPull.status || "descargando"} · ${formatBytes(aiPull.completed)} / ${formatBytes(aiPull.total)}`
+                          : aiPull.status === "listo"
+                            ? "Modelo descargado ✓"
+                            : ""}
+                    </span>
+                  </div>
+                )}
+
+                <div className="actions">
+                  <button className="btn btn--primary btn--sm" onClick={pullAiModel} disabled={Boolean(aiPull.running)}>
+                    Descargar modelo
+                  </button>
+                  <button className="btn btn--ghost btn--sm" onClick={() => loadAiStatus(ai.base_url)} disabled={aiLoading}>
+                    {aiLoading ? "Consultando…" : "Reintentar conexión"}
+                  </button>
+                  <button className="btn btn--ghost btn--sm" onClick={openOllamaInstall}>
+                    Descargar / reinstalar
+                  </button>
+                </div>
+                {aiError && <p className="hint">{aiError}</p>}
               </div>
-            ))}
-          </div>
-
-          <div className="story-draft__row">
-            <label className="field">
-              <span className="field__label">Nombre</span>
-              <input
-                className="input"
-                value={geminiName}
-                placeholder="Cuenta principal"
-                onChange={(event) => setGeminiName(event.target.value)}
-              />
-            </label>
-            <label className="field">
-              <span className="field__label">API key</span>
-              <input
-                className="input"
-                type="password"
-                value={geminiKey}
-                placeholder="AIza…"
-                spellCheck="false"
-                autoComplete="off"
-                onChange={(event) => setGeminiKey(event.target.value)}
-              />
-            </label>
-          </div>
-
-          <div className="actions">
-            <button className="btn btn--primary btn--sm" onClick={addGeminiKey} disabled={geminiBusy}>
-              {geminiBusy ? "Guardando…" : "Agregar key"}
-            </button>
-            <button
-              className="btn btn--secondary btn--sm"
-              onClick={testGemini}
-              disabled={geminiBusy || !(gemini?.models || []).length}
-            >
-              Probar respuesta
-            </button>
-          </div>
-
-          {geminiMsg && <p className="hint">{geminiMsg}</p>}
-          {geminiTest && (
-            <div className="ai-result">
-              <span>Respuesta generada</span>
-              {geminiTest}
             </div>
-          )}
-          <p className="hint">
-            Modelos disponibles: {(gemini?.models || []).slice(0, 6).join(", ") || "—"}. Se
-            eligen en Creador y Roblox con el prefijo gemini/. Las keys quedan solo en el motor
-            y nunca se muestran completas.
-          </p>
-        </section>
+          </div>
+        )}
+
+        {providerModal === "groq" && (
+          <div className="modal" onClick={() => setProviderModal("")}>
+            <div className="modal__panel" onClick={(event) => event.stopPropagation()}>
+              <div className="modal__head">
+                <div>
+                  <h2>Groq · API keys</h2>
+                  <p className="hint">
+                    Groq responde por internet y no gasta CPU. Podés guardar varias keys con un
+                    nombre: cada pedido usa la siguiente. Si una key falla, se prueba con las demás.
+                  </p>
+                </div>
+                <span className={`pill pill--sm pill--${groq?.configured ? "ok" : "idle"}`}>
+                  <i className={`dot dot--${groq?.configured ? "ok" : "idle"}`} />
+                  {groq ? `${groq.keys?.length || 0} key(s)` : "Consultando…"}
+                </span>
+              </div>
+
+              <div className="modal__body">
+                {(groq?.keys || []).length === 0 && (
+                  <div className="ai-warning">
+                    Todavía no hay keys. Las keys de Groq se piden en console.groq.com/keys.
+                  </div>
+                )}
+
+                <div className="map">
+                  {(groq?.keys || []).map((item) => (
+                    <div className="map__row" key={item.name}>
+                      <strong style={{ minWidth: 120 }}>{item.name}</strong>
+                      <span className="hint hint--mono">{item.masked}</span>
+                      <button
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => removeGroqKey(item.name)}
+                        disabled={groqBusy}
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="story-draft__row">
+                  <label className="field">
+                    <span className="field__label">Nombre</span>
+                    <input
+                      className="input"
+                      value={groqName}
+                      placeholder="Cuenta principal"
+                      onChange={(event) => setGroqName(event.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field__label">API key</span>
+                    <input
+                      className="input"
+                      type="password"
+                      value={groqKey}
+                      placeholder="gsk_…"
+                      spellCheck="false"
+                      autoComplete="off"
+                      onChange={(event) => setGroqKey(event.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="actions">
+                  <button className="btn btn--primary btn--sm" onClick={addGroqKey} disabled={groqBusy}>
+                    {groqBusy ? "Guardando…" : "Agregar key"}
+                  </button>
+                  <button
+                    className="btn btn--secondary btn--sm"
+                    onClick={testGroq}
+                    disabled={groqBusy || !(groq?.models || []).length}
+                  >
+                    Probar respuesta
+                  </button>
+                  <button className="btn btn--ghost btn--sm" onClick={() => setProviderModal("")}>
+                    Cerrar
+                  </button>
+                </div>
+
+                {groqMsg && <p className="hint">{groqMsg}</p>}
+                {groqTest && (
+                  <div className="ai-result">
+                    <span>Respuesta generada</span>
+                    {groqTest}
+                  </div>
+                )}
+                <p className="hint">
+                  Modelos disponibles: {(groq?.models || []).slice(0, 6).join(", ") || "—"}. Las
+                  keys quedan solo en el motor y nunca se muestran completas.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {providerModal === "gemini" && (
+          <div className="modal" onClick={() => setProviderModal("")}>
+            <div className="modal__panel" onClick={(event) => event.stopPropagation()}>
+              <div className="modal__head">
+                <div>
+                  <h2>Gemini · API keys</h2>
+                  <p className="hint">
+                    Gemini responde por internet con la API de Google. Podés guardar varias keys con
+                    un nombre: cada pedido usa la siguiente. Si una key falla, se prueba con las
+                    demás.
+                  </p>
+                </div>
+                <span className={`pill pill--sm pill--${gemini?.configured ? "ok" : "idle"}`}>
+                  <i className={`dot dot--${gemini?.configured ? "ok" : "idle"}`} />
+                  {gemini ? `${gemini.keys?.length || 0} key(s)` : "Consultando…"}
+                </span>
+              </div>
+
+              <div className="modal__body">
+                {(gemini?.keys || []).length === 0 && (
+                  <div className="ai-warning">
+                    Todavía no hay keys. Las keys de Gemini se piden en aistudio.google.com/apikey.
+                  </div>
+                )}
+
+                <div className="map">
+                  {(gemini?.keys || []).map((item) => (
+                    <div className="map__row" key={item.name}>
+                      <strong style={{ minWidth: 120 }}>{item.name}</strong>
+                      <span className="hint hint--mono">{item.masked}</span>
+                      <button
+                        className="btn btn--ghost btn--sm"
+                        onClick={() => removeGeminiKey(item.name)}
+                        disabled={geminiBusy}
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="story-draft__row">
+                  <label className="field">
+                    <span className="field__label">Nombre</span>
+                    <input
+                      className="input"
+                      value={geminiName}
+                      placeholder="Cuenta principal"
+                      onChange={(event) => setGeminiName(event.target.value)}
+                    />
+                  </label>
+                  <label className="field">
+                    <span className="field__label">API key</span>
+                    <input
+                      className="input"
+                      type="password"
+                      value={geminiKey}
+                      placeholder="AIza…"
+                      spellCheck="false"
+                      autoComplete="off"
+                      onChange={(event) => setGeminiKey(event.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <div className="actions">
+                  <button className="btn btn--primary btn--sm" onClick={addGeminiKey} disabled={geminiBusy}>
+                    {geminiBusy ? "Guardando…" : "Agregar key"}
+                  </button>
+                  <button
+                    className="btn btn--secondary btn--sm"
+                    onClick={testGemini}
+                    disabled={geminiBusy || !(gemini?.models || []).length}
+                  >
+                    Probar respuesta
+                  </button>
+                  <button className="btn btn--ghost btn--sm" onClick={() => setProviderModal("")}>
+                    Cerrar
+                  </button>
+                </div>
+
+                {geminiMsg && <p className="hint">{geminiMsg}</p>}
+                {geminiTest && (
+                  <div className="ai-result">
+                    <span>Respuesta generada</span>
+                    {geminiTest}
+                  </div>
+                )}
+                <p className="hint">
+                  Modelos disponibles: {(gemini?.models || []).slice(0, 6).join(", ") || "—"}. Las
+                  keys quedan solo en el motor y nunca se muestran completas.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+        </>
       )}
 
       {section === "voz" && (

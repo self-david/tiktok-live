@@ -30,7 +30,13 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 try:
-    from .ai import chat_json, gemini_model_ids, get_json, groq_model_ids
+    from .ai import (
+        chat_json,
+        gemini_model_ids,
+        get_json,
+        groq_model_ids,
+        pick_provider_model,
+    )
     from .settings import TTS_VOICES
     from .story_rules import (
         CATEGORIES as DEFAULT_CATEGORIES,
@@ -41,7 +47,13 @@ try:
         is_narrator_name,
     )
 except ImportError:  # PyInstaller / direct script mode
-    from core.logic.ai import chat_json, gemini_model_ids, get_json, groq_model_ids
+    from core.logic.ai import (
+        chat_json,
+        gemini_model_ids,
+        get_json,
+        groq_model_ids,
+        pick_provider_model,
+    )
     from core.logic.settings import TTS_VOICES
     from core.logic.story_rules import (
         CATEGORIES as DEFAULT_CATEGORIES,
@@ -617,8 +629,25 @@ class StoryService:
         }
         return sorted(name for name in names if name)
 
+    def ai_provider(self) -> str:
+        settings = getattr(self.ai, "settings", None) or {}
+        return str(settings.get("provider") or "local").strip().lower()
+
+    def pick_model(
+        self,
+        wanted: Any,
+        models: Optional[List[str]] = None,
+        fallback: str = "",
+    ) -> str:
+        """Model for the provider in Ajustes; the tab value only wins if it matches."""
+        names = self.installed_models() if models is None else models
+        return pick_provider_model(self.ai_provider(), wanted, names, fallback)
+
     def default_model(self, installed: Optional[List[str]] = None) -> str:
         models = self.installed_models() if installed is None else installed
+        # El proveedor de Ajustes manda también acá: no se elige de nuevo.
+        if self.ai_provider() != "local":
+            return pick_provider_model(self.ai_provider(), "", models)
         for wanted in FAST_MODELS:
             base = wanted.split(":", 1)[0]
             for name in models:
@@ -632,6 +661,8 @@ class StoryService:
     def default_orchestrator(self, installed: Optional[List[str]] = None) -> str:
         """DeepSeek-R1 planifica; si no está, Nemotron o cualquier variante."""
         models = self.installed_models() if installed is None else installed
+        if self.ai_provider() != "local":
+            return pick_provider_model(self.ai_provider(), "", models)
         for wanted in (DEFAULT_ORCHESTRATOR,) + PLANNER_HINTS:
             for name in models:
                 if name.lower() == wanted.lower():
@@ -649,6 +680,8 @@ class StoryService:
         «llama3:8b» no debe caer en «llama3:70b».
         """
         models = self.installed_models() if installed is None else installed
+        if self.ai_provider() != "local":
+            return pick_provider_model(self.ai_provider(), "", models)
         for wanted in WRITER_MODELS:
             for name in models:
                 if name.lower() == wanted.lower():
@@ -745,8 +778,10 @@ class StoryService:
             "participants": participants,
             "scenes": max(1, min(MAX_SCENES, scenes)),
             # Orquestador y redactor viajan por separado: cada uno con su modelo.
-            "orchestrator": _text(payload.get("orchestrator"), 120),
-            "model": _text(payload.get("model"), 120),
+            "orchestrator": self.pick_model(
+                payload.get("orchestrator"), fallback=self.default_orchestrator()
+            ),
+            "model": self.pick_model(payload.get("model"), fallback=self.default_writer()),
         }
 
     def start(self, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1038,7 +1073,9 @@ class StoryService:
             raise ValueError("Categoría desconocida.")
         minutes = _minutes(payload.get("minutes"))
         installed = self.installed_models()
-        model = _text(payload.get("orchestrator"), 120) or self.default_orchestrator(installed)
+        model = self.pick_model(
+            payload.get("orchestrator"), installed, self.default_orchestrator(installed)
+        )
         if not model:
             raise RuntimeError("Elegí un modelo orquestador para planificar la historia.")
         base = self.base_url()
@@ -2740,12 +2777,23 @@ class StoryService:
                 has_audio = self.audio_path(story_id).exists()
             except ValueError:
                 has_audio = False
+            scenes = data.get("scenes") or []
+            first_scene = scenes[0] if scenes and isinstance(scenes[0], dict) else {}
+            first_line = ""
+            for line in first_scene.get("lines") or []:
+                if isinstance(line, dict) and str(line.get("text") or "").strip():
+                    first_line = str(line.get("text")).strip()
+                    break
             items.append(
                 {
                     "id": data.get("id") or file.stem,
                     "title": data.get("title") or file.stem,
                     "category_label": data.get("category_label") or "",
                     "created_at": data.get("created_at") or "",
+                    "description": data.get("description") or "",
+                    # Texto corto para el preview de la card: la primera línea narrada.
+                    "preview": _text(first_line, 180),
+                    "premise": _text(data.get("premise"), 180),
                     "idea": generation.get("idea") or data.get("prompt") or "",
                     "minutes": generation.get("minutes"),
                     "orchestrator": data.get("orchestrator") or generation.get("orchestrator") or "",

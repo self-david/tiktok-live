@@ -32,10 +32,24 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from .ai import chat_json, gemini_model_ids, get_json, groq_model_ids
+    from .ai import (
+        chat_json,
+        gemini_model_ids,
+        get_json,
+        groq_model_ids,
+        pick_provider_model,
+        provider_model_ids,
+    )
     from .supertonic import default_model_dir as supertonic_models_dir, is_ready as supertonic_ready
 except ImportError:  # PyInstaller / direct script mode
-    from core.logic.ai import chat_json, gemini_model_ids, get_json, groq_model_ids
+    from core.logic.ai import (
+        chat_json,
+        gemini_model_ids,
+        get_json,
+        groq_model_ids,
+        pick_provider_model,
+        provider_model_ids,
+    )
     from core.logic.supertonic import default_model_dir as supertonic_models_dir, is_ready as supertonic_ready
 
 WORDS_PER_SECOND = 4.3
@@ -959,8 +973,16 @@ class RobloxVideoService:
         }
         return sorted(name for name in names if name)
 
+    def ai_provider(self) -> str:
+        settings = getattr(self.ai, "settings", None) or {}
+        return str(settings.get("provider") or "local").strip().lower()
+
     def default_model(self, installed: Optional[List[str]] = None) -> str:
         models = self.installed_models() if installed is None else installed
+        # El proveedor de Ajustes manda: con Groq o Gemini se usa ese servicio
+        # sin tener que elegir el modelo otra vez en esta pestaña.
+        if self.ai_provider() != "local":
+            return pick_provider_model(self.ai_provider(), "", models)
         for wanted in (
             "qwen2.5:14b", "qwen3.5:9b", "qwen2.5:7b", "gemma2:9b",
             "Qwen3:8b", "gemma4:e4b", "llama3.1:8b", "qwen2.5:3b", "llama3.2:3b",
@@ -971,6 +993,13 @@ class RobloxVideoService:
             return models[0]
         settings = getattr(self.ai, "settings", None) or {}
         return str(settings.get("model") or "")
+
+    def pick_model(self, wanted: Any, models: Optional[List[str]] = None) -> str:
+        """Model for the provider in Ajustes; the tab value only wins if it matches."""
+        names = self.installed_models() if models is None else models
+        return pick_provider_model(
+            self.ai_provider(), wanted, names, self.default_model(names)
+        )
 
     # --------------------------------------------------------- custom templates
     def _custom_templates(self) -> List[Dict[str, str]]:
@@ -1666,10 +1695,10 @@ class RobloxVideoService:
         elements = _text(payload.get("elements"), 600)
 
         models = self.installed_models()
-        creative_model = _text(payload.get("model"), 120) or self.default_model(models)
-        director_model = _text(payload.get("director_model"), 120) or creative_model
+        creative_model = self.pick_model(payload.get("model"), models)
+        director_model = self.pick_model(payload.get("director_model"), models) or creative_model
         if not creative_model:
-            raise RuntimeError("Elegí un modelo de Ollama o agregá una key de Groq.")
+            raise RuntimeError("Elegí un modelo de Ollama o agregá una key de Groq o Gemini.")
 
         requested_cast = {
             "protagonist": _text(payload.get("protagonist"), 40).lower(),
