@@ -150,6 +150,18 @@ def check_voice(kokoro):
                 "Put ELEVENLABS_API_KEY=... in keys.env, or set \"provider\": \"edge\" in settings.json (free).")
     elif p == "kokoro":
         kokoro = True
+    elif p == "supertonic":
+        if not _importable("supertonic"):
+            bad("Voice is set to Supertonic but the package is missing",
+                "Run: pip install supertonic==1.3.1, or set \"provider\": \"edge\" in settings.json.")
+        else:
+            sys.path.insert(0, os.path.join(ROOT, "audio_tools"))
+            import make_voice
+            if make_voice.supertonic_ready():
+                ok("Voice: Supertonic local (%s) ready, works without internet" % cfg.get("supertonic_voice"))
+            else:
+                ok("Voice: Supertonic local (%s) downloads about 400 MB on the first video"
+                   % cfg.get("supertonic_voice"))
     else:
         ok("Voice: free Microsoft voice (%s)" % cfg.get("edge_voice"))
     if kokoro:

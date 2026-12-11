@@ -50,7 +50,40 @@ SPANISH_VOICES: List[Dict[str, str]] = [
     {"id": "es-ES-ElviraNeural", "label": "Elvira · España (Femenina)"},
     {"id": "es-CO-GonzaloNeural", "label": "Gonzalo · Colombia (Masculina)"},
     {"id": "es-CL-LorenzoNeural", "label": "Lorenzo · Chile (Masculina)"},
+    {"id": "sc-F1", "label": "F1 · Supertonic local (Femenina)"},
+    {"id": "sc-F2", "label": "F2 · Supertonic local (Femenina)"},
+    {"id": "sc-F3", "label": "F3 · Supertonic local (Femenina)"},
+    {"id": "sc-F4", "label": "F4 · Supertonic local (Femenina)"},
+    {"id": "sc-F5", "label": "F5 · Supertonic local (Femenina)"},
+    {"id": "sc-M1", "label": "M1 · Supertonic local (Masculina)"},
+    {"id": "sc-M2", "label": "M2 · Supertonic local (Masculina)"},
+    {"id": "sc-M3", "label": "M3 · Supertonic local (Masculina)"},
+    {"id": "sc-M4", "label": "M4 · Supertonic local (Masculina)"},
+    {"id": "sc-M5", "label": "M5 · Supertonic local (Masculina)"},
 ]
+
+
+def voice_label(voice_id: str) -> str:
+    """Readable name of a voice id, for the progress text."""
+    for v in SPANISH_VOICES:
+        if v["id"] == voice_id:
+            return v["label"]
+    return voice_id or "voz gratuita"
+
+
+# The local Supertonic voice needs these files. Same names as town_engine/audio_tools/make_voice.py.
+SUPERTONIC_ONNX = ("duration_predictor.onnx", "text_encoder.onnx", "vector_estimator.onnx", "vocoder.onnx")
+
+
+def supertonic_models_dir() -> Path:
+    base = os.getenv("APPDATA") or str(Path.home())
+    return Path(base) / "TikTokLiveDesktop" / "models" / "supertonic"
+
+
+def supertonic_ready() -> bool:
+    """True when the local voice model is already on this computer."""
+    onnx = supertonic_models_dir() / "onnx"
+    return all((onnx / name).exists() for name in SUPERTONIC_ONNX)
 
 MODES: List[Dict[str, Any]] = [
     {
@@ -437,6 +470,7 @@ class RobloxVideoService:
                 "templates": TEMPLATES,
                 "modes": MODES,
                 "voices": SPANISH_VOICES,
+                "supertonic_ready": supertonic_ready(),
                 "sets": {s["engine_id"]: s.get("use") or s.get("name") for s in cat.get("sets") or []},
                 "cast": [c["engine_id"] for c in cat.get("characters") or []] or DEFAULT_CAST,
                 "characters": cat.get("characters") or [],
@@ -2652,10 +2686,17 @@ class RobloxVideoService:
         voice = cfg.get("voice") if isinstance(cfg.get("voice"), dict) else {}
         voice.setdefault("provider", "edge")
         voice.setdefault("speed", 1.1)
-        if voice_name and voice_name.lower().startswith("es-"):
-            voice["edge_voice"] = voice_name
-        elif not str(voice.get("edge_voice") or "").lower().startswith("es-"):
-            voice["edge_voice"] = "es-MX-DaliaNeural"
+        name = (voice_name or "").strip()
+        if name.lower().startswith("sc-"):
+            # Local voice: the id says which Supertonic voice to use.
+            voice["provider"] = "supertonic"
+            voice["supertonic_voice"] = name[3:].upper() or "F1"
+        elif name.lower().startswith("es-"):
+            voice["provider"] = "edge"
+            voice["edge_voice"] = name
+        elif voice.get("provider") == "edge" or not voice.get("provider"):
+            if not str(voice.get("edge_voice") or "").lower().startswith("es-"):
+                voice["edge_voice"] = "es-MX-DaliaNeural"
         cfg["voice"] = voice
         cfg.setdefault("render_jobs", 3)
         try:
@@ -2725,7 +2766,7 @@ class RobloxVideoService:
             py = self._town_python()
             seconds = video.get("seconds") or 45
 
-            vo_msg = f"Voz: generando narración en español ({video.get('voice') or 'Edge TTS'})…"
+            vo_msg = f"Voz: generando narración en español ({voice_label(video.get('voice') or '')})…"
             self._progress("voz", "Generando narración…", 18, phase="render", tab="render", detail=vo_msg)
             self._update_stage(video_id, "render", status="running", step="voz", detail=vo_msg, percent=18)
             self._set_clip_render(video_id, {"state": "rendering", "quality": quality, "progress": 18, "label": vo_msg})
@@ -2735,8 +2776,12 @@ class RobloxVideoService:
 
             def _on_voice_line(line: str) -> None:
                 low = line.lower()
-                if "voice made" in low:
-                    m_txt = "Voz: audio Edge TTS listo · alineando palabras…"
+                if "downloading" in low and "supertonic" in low:
+                    m_txt = "Voz: bajando el modelo local (~400 MB, solo la primera vez)…"
+                    self._progress("voz", "Bajando el modelo de voz…", 18, phase="render", tab="render", detail=m_txt)
+                    self._update_stage(video_id, "render", status="running", step="voz", detail=m_txt, percent=18)
+                elif "voice made" in low:
+                    m_txt = "Voz: audio listo · alineando palabras…"
                     self._progress("voz", "Alineando palabras…", 24, phase="render", tab="render", detail=m_txt)
                     self._update_stage(video_id, "render", status="running", step="voz", detail=m_txt, percent=24)
                 elif "words" in low and "final" in low:

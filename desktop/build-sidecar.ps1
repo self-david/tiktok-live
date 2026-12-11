@@ -41,6 +41,9 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
     --collect-all TikTokLiveProto `
     --collect-all sherpa_onnx `
     --collect-all edge_tts `
+    --collect-all supertonic `
+    --collect-all onnxruntime `
+    --collect-all huggingface_hub `
     --collect-all imageio_ffmpeg `
     --collect-all numpy `
     --collect-all scipy `

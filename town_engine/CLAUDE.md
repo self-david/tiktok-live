@@ -61,7 +61,7 @@ Full rules: **bounce/STORY_PIPELINE.md**. Read it before staging a video. The ma
 | `make_video.py` | the one command |
 | `setup_check.py` | checks and installs everything |
 | `settings.json` / `keys.env` | the user's choices (voice etc.) / their private keys (never print these) |
-| `audio_tools/make_voice.py` | voices: edge (free, default), kokoro (free, offline), elevenlabs (key) |
+| `audio_tools/make_voice.py` | voices: edge (free, default), supertonic (free, offline, models in %APPDATA%), kokoro (free, offline), elevenlabs (key) |
 | `new_character.py`, `CHARACTERS.md` | making characters |
 | `bounce/STORY_PIPELINE.md` | all staging rules, sets, verbs, props, checks |
 | `bounce/tools/plan_story.py` | plan.json format (docstring) -> animated segments |

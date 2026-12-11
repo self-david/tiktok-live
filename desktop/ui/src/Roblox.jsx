@@ -119,6 +119,17 @@ function StageProgress({ title, stage, nowSec, compact = false }) {
   );
 }
 
+function VoiceNotice({ voice, status }) {
+  if (!String(voice || "").toLowerCase().startsWith("sc-") || status?.supertonic_ready !== false) {
+    return null;
+  }
+  return (
+    <p className="hint" style={{ marginTop: 4 }}>
+      La voz Supertonic es local. La primera vez baja el modelo (~400 MB) y necesita internet una vez.
+    </p>
+  );
+}
+
 function ConfigFields({ values, onChange, onModeChange, status }) {
   const characters = status?.characters || [];
   const musicList = status?.music || [];
@@ -202,6 +213,8 @@ function ConfigFields({ values, onChange, onModeChange, status }) {
           </select>
         </label>
       </div>
+
+      <VoiceNotice voice={values.voice} status={status} />
 
       <div className="story-draft__row">
         <label className="field">
@@ -1323,6 +1336,8 @@ export default function Roblox({ enginePort, engine }) {
                       </select>
                     </label>
                   </div>
+
+                  <VoiceNotice voice={draft?.voice || form.voice} status={status} />
 
                   <label className="field" style={{ marginTop: 6 }}>
                     <span className="field__label">O subir tu propia grabación de voz (.mp3 / .wav)</span>

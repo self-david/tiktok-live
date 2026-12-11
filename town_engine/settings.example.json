@@ -4,6 +4,7 @@
     "speed": 1.1,
     "edge_voice": "en-US-AndrewNeural",
     "kokoro_voice": "am_puck",
+    "supertonic_voice": "F1",
     "elevenlabs_voice": "TX3LPaxmHKxFdv7VOQHJ"
   },
   "blender": "",
