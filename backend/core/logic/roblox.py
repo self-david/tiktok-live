@@ -32,10 +32,10 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from .ai import chat_json, get_json, groq_model_ids
+    from .ai import chat_json, gemini_model_ids, get_json, groq_model_ids
     from .supertonic import default_model_dir as supertonic_models_dir, is_ready as supertonic_ready
 except ImportError:  # PyInstaller / direct script mode
-    from core.logic.ai import chat_json, get_json, groq_model_ids
+    from core.logic.ai import chat_json, gemini_model_ids, get_json, groq_model_ids
     from core.logic.supertonic import default_model_dir as supertonic_models_dir, is_ready as supertonic_ready
 
 WORDS_PER_SECOND = 4.3
@@ -946,7 +946,7 @@ class RobloxVideoService:
         return str(settings.get("base_url") or "http://127.0.0.1:11434").rstrip("/")
 
     def installed_models(self) -> List[str]:
-        names = set(groq_model_ids())
+        names = set(groq_model_ids()) | set(gemini_model_ids())
         try:
             data = get_json(self.base_url() + "/api/tags", 4.0)
         except Exception:

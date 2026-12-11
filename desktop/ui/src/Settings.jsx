@@ -9,6 +9,7 @@ const SECTIONS = [
   { id: "audio", label: "Audio" },
   { id: "ia", label: "Ollama / IA" },
   { id: "groq", label: "Groq (API)" },
+  { id: "gemini", label: "Gemini (API)" },
   { id: "voz", label: "Voz" },
   { id: "general", label: "General" },
 ];
@@ -74,6 +75,12 @@ export default function Settings({
   const [groqMsg, setGroqMsg] = useState("");
   const [groqTest, setGroqTest] = useState("");
   const [groqBusy, setGroqBusy] = useState(false);
+  const [gemini, setGemini] = useState(null);
+  const [geminiName, setGeminiName] = useState("");
+  const [geminiKey, setGeminiKey] = useState("");
+  const [geminiMsg, setGeminiMsg] = useState("");
+  const [geminiTest, setGeminiTest] = useState("");
+  const [geminiBusy, setGeminiBusy] = useState(false);
   const [ttsStatus, setTtsStatus] = useState(null);
   const [ttsLoading, setTtsLoading] = useState(false);
   const [ttsMsg, setTtsMsg] = useState("");
@@ -114,9 +121,13 @@ export default function Settings({
   const aiInstalled = Boolean(aiStatus?.installed);
   const aiRemote = Boolean(aiStatus?.remote);
   const aiGroq = String(ai.model || "").startsWith("groq/");
+  const aiGemini = String(ai.model || "").startsWith("gemini/");
+  const aiCloud = aiGroq || aiGemini;
+  const aiProvider = ai.provider || "local";
   const aiModelOptions = [
     ...(aiStatus?.models || []),
     ...(aiStatus?.groq?.models || []),
+    ...(aiStatus?.gemini?.models || []),
   ];
   // Un motor viejo contesta 404 sin el campo `installed`: no se puede asegurar
   // que Ollama falte, así que no se anuncia como "no instalado".
@@ -285,6 +296,128 @@ export default function Settings({
     }
   };
 
+  const setProvider = (provider) => {
+    const options =
+      provider === "groq"
+        ? aiStatus?.groq?.models || []
+        : provider === "gemini"
+          ? aiStatus?.gemini?.models || []
+          : aiStatus?.models || [];
+    setSettings((prev) => {
+      const next = JSON.parse(JSON.stringify(prev));
+      next.ai = next.ai || {};
+      next.ai.provider = provider;
+      // El modelo del otro proveedor no sirve acá: se elige el primero que haya.
+      const current = String(next.ai.model || "");
+      const fits =
+        provider === "groq"
+          ? current.startsWith("groq/")
+          : provider === "gemini"
+            ? current.startsWith("gemini/")
+            : !current.startsWith("groq/") && !current.startsWith("gemini/");
+      if (!fits) {
+        // Sin keys todavía no hay lista: se deja un nombre válido del proveedor.
+        next.ai.model =
+          options[0] ||
+          (provider === "groq"
+            ? "groq/llama-3.3-70b-versatile"
+            : provider === "gemini"
+              ? "gemini/gemini-2.5-flash"
+              : "");
+      }
+      return next;
+    });
+    if (provider === "gemini") loadGeminiStatus();
+  };
+
+  const loadGeminiStatus = async () => {
+    try {
+      const response = await fetch(`${aiApi}/api/gemini/status`, { cache: "no-store" });
+      setGemini(await response.json());
+    } catch {
+      setGemini(null);
+    }
+  };
+
+  const addGeminiKey = async () => {
+    const name = geminiName.trim();
+    const key = geminiKey.trim();
+    if (!name || !key) {
+      setGeminiMsg("Completá el nombre y la API key.");
+      return;
+    }
+    setGeminiBusy(true);
+    setGeminiMsg("");
+    try {
+      const response = await fetch(`${aiApi}/api/gemini/keys`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, key }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setGeminiMsg(data.error || "No se pudo guardar la key.");
+        return;
+      }
+      setGemini(data.gemini || null);
+      setGeminiName("");
+      setGeminiKey("");
+      setGeminiMsg("Key guardada. Ya aparece como modelo gemini/ en Creador y Roblox.");
+      loadAiStatus(ai.base_url);
+    } catch {
+      setGeminiMsg("El motor local no responde.");
+    } finally {
+      setGeminiBusy(false);
+    }
+  };
+
+  const removeGeminiKey = async (name) => {
+    setGeminiBusy(true);
+    setGeminiMsg("");
+    try {
+      const response = await fetch(`${aiApi}/api/gemini/keys/${encodeURIComponent(name)}`, {
+        method: "DELETE",
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setGeminiMsg(data.error || "No se pudo borrar la key.");
+        return;
+      }
+      setGemini(data.gemini || null);
+      setGeminiMsg("Key borrada.");
+    } catch {
+      setGeminiMsg("El motor local no responde.");
+    } finally {
+      setGeminiBusy(false);
+    }
+  };
+
+  const testGemini = async () => {
+    setGeminiBusy(true);
+    setGeminiTest("");
+    setGeminiMsg("");
+    try {
+      const model = String(ai.model || "").startsWith("gemini/")
+        ? ai.model
+        : (gemini?.models || [])[0] || "";
+      const response = await fetch(`${aiApi}/api/gemini/test`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setGeminiTest(`Error: ${data.error || "No se pudo generar la respuesta."}`);
+      } else {
+        setGeminiTest(`${data.model} → ${String(data.text || "").trim()}`);
+      }
+    } catch {
+      setGeminiTest("El motor local no responde.");
+    } finally {
+      setGeminiBusy(false);
+    }
+  };
+
   const testAi = async () => {
     setAiTesting(true);
     setAiTest("");
@@ -432,6 +565,12 @@ export default function Settings({
   useEffect(() => {
     if (section !== "groq") return undefined;
     loadGroqStatus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, enginePort]);
+
+  useEffect(() => {
+    if (section !== "gemini") return undefined;
+    loadGeminiStatus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [section, enginePort]);
 
@@ -825,6 +964,31 @@ export default function Settings({
             </span>
           </div>
 
+          <div className="field">
+            <span className="field__label">Proveedor de IA</span>
+            <div className="actions">
+              {[
+                ["local", "Local (Ollama)"],
+                ["groq", "Groq (API)"],
+                ["gemini", "Gemini (API)"],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  className={`btn btn--sm ${
+                    aiProvider === id ? "btn--primary" : "btn--secondary"
+                  }`}
+                  onClick={() => setProvider(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <span className="hint">
+              Elige quién responde en el LIVE. Las keys de Groq y Gemini se cargan en sus
+              pestañas y quedan solo en el motor.
+            </span>
+          </div>
+
           {!aiStatus && aiError && (
             <div className="ai-warning ai-warning--bad">{aiError}</div>
           )}
@@ -930,7 +1094,7 @@ export default function Settings({
                 </div>
                 <span className="hint">
                   Podés usar cualquier modelo instalado, un tag de Ollama o un modelo
-                  groq/… (pide una key en la pestaña Groq).
+                  groq/… o gemini/… (pide una key en su pestaña).
                   {aiModelOptions.length
                     ? ` Disponibles: ${aiModelOptions.slice(0, 4).join(", ")}${
                         aiModelOptions.length > 4 ? "…" : ""
@@ -939,7 +1103,7 @@ export default function Settings({
                 </span>
               </label>
 
-              {!aiGroq && !aiStatus.model_present && (
+              {!aiCloud && !aiStatus.model_present && (
                 <div className="ai-warning">
                   El modelo <code>{ai.model || aiStatus.model}</code> no está descargado.
                   {aiPull.running
@@ -971,7 +1135,7 @@ export default function Settings({
                   </span>
                 </div>
               )}
-              {!aiGroq && !aiPull.running && !aiStatus.model_present && (
+              {!aiCloud && !aiPull.running && !aiStatus.model_present && (
                 <div className="actions">
                   <button className="btn btn--secondary btn--sm" onClick={pullAiModel}>
                     Descargar modelo
@@ -1090,7 +1254,12 @@ export default function Settings({
             <button
               className="btn btn--secondary"
               onClick={testAi}
-              disabled={aiTesting || (!aiRunning && !(aiStatus?.groq?.models || []).length)}
+              disabled={
+                aiTesting ||
+                (!aiRunning &&
+                  !(aiStatus?.groq?.models || []).length &&
+                  !(aiStatus?.gemini?.models || []).length)
+              }
             >
               {aiTesting ? "Generando…" : "Probar respuesta"}
             </button>
@@ -1112,7 +1281,7 @@ export default function Settings({
           )}
           {aiError && aiRunning && <p className="hint">{aiError}</p>}
           <p className="hint">
-            La generación corre en tu equipo con Ollama o en la nube con Groq. El texto se
+            La generación corre en tu equipo con Ollama o en la nube con Groq o Gemini. El texto se
             muestra en el overlay y en el panel; no se publica automáticamente en el chat de
             TikTok.
           </p>
@@ -1205,6 +1374,98 @@ export default function Settings({
           <p className="hint">
             Modelos disponibles: {(groq?.models || []).slice(0, 6).join(", ") || "—"}. Se
             eligen en Creador y Roblox con el prefijo groq/. Las keys quedan solo en el motor
+            y nunca se muestran completas.
+          </p>
+        </section>
+      )}
+
+
+      {section === "gemini" && (
+        <section className="card settings-card">
+          <div className="card__head">
+            <div>
+              <h2>Gemini · API keys</h2>
+              <p className="hint">
+                Gemini responde por internet con la API de Google. Podés guardar varias keys
+                con un nombre: cada pedido usa la siguiente para repartir la carga. Si una key
+                falla, se prueba con las demás.
+              </p>
+            </div>
+            <span className={`pill pill--sm pill--${gemini?.configured ? "ok" : "idle"}`}>
+              <i className={`dot dot--${gemini?.configured ? "ok" : "idle"}`} />
+              {gemini ? `${gemini.keys?.length || 0} key(s)` : "Consultando…"}
+            </span>
+          </div>
+
+          {(gemini?.keys || []).length === 0 && (
+            <div className="ai-warning">
+              Todavía no hay keys. Las keys de Gemini se piden en aistudio.google.com/apikey.
+            </div>
+          )}
+
+          <div className="map">
+            {(gemini?.keys || []).map((item) => (
+              <div className="map__row" key={item.name}>
+                <strong style={{ minWidth: 120 }}>{item.name}</strong>
+                <span className="hint hint--mono">{item.masked}</span>
+                <button
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => removeGeminiKey(item.name)}
+                  disabled={geminiBusy}
+                >
+                  Quitar
+                </button>
+              </div>
+            ))}
+          </div>
+
+          <div className="story-draft__row">
+            <label className="field">
+              <span className="field__label">Nombre</span>
+              <input
+                className="input"
+                value={geminiName}
+                placeholder="Cuenta principal"
+                onChange={(event) => setGeminiName(event.target.value)}
+              />
+            </label>
+            <label className="field">
+              <span className="field__label">API key</span>
+              <input
+                className="input"
+                type="password"
+                value={geminiKey}
+                placeholder="AIza…"
+                spellCheck="false"
+                autoComplete="off"
+                onChange={(event) => setGeminiKey(event.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="actions">
+            <button className="btn btn--primary btn--sm" onClick={addGeminiKey} disabled={geminiBusy}>
+              {geminiBusy ? "Guardando…" : "Agregar key"}
+            </button>
+            <button
+              className="btn btn--secondary btn--sm"
+              onClick={testGemini}
+              disabled={geminiBusy || !(gemini?.models || []).length}
+            >
+              Probar respuesta
+            </button>
+          </div>
+
+          {geminiMsg && <p className="hint">{geminiMsg}</p>}
+          {geminiTest && (
+            <div className="ai-result">
+              <span>Respuesta generada</span>
+              {geminiTest}
+            </div>
+          )}
+          <p className="hint">
+            Modelos disponibles: {(gemini?.models || []).slice(0, 6).join(", ") || "—"}. Se
+            eligen en Creador y Roblox con el prefijo gemini/. Las keys quedan solo en el motor
             y nunca se muestran completas.
           </p>
         </section>

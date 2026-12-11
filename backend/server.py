@@ -68,15 +68,23 @@ try:
     from .core.transport import Transport
     from .core.logic.gift_map import load as load_gift_map, save as save_gift_map
     from .core.logic.settings import (
+        MAX_GEMINI_KEYS,
         MAX_GROQ_KEYS,
         load as load_settings,
+        merge_gemini_keys,
         merge_groq_keys,
         public_settings,
         save as save_settings,
     )
     from .core.logic.queue import ActionQueue
     from .core.logic.processor import GiftProcessor
-    from .core.logic.ai import AIService, groq_model_ids, groq_status
+    from .core.logic.ai import (
+        AIService,
+        gemini_model_ids,
+        gemini_status,
+        groq_model_ids,
+        groq_status,
+    )
     from .core.logic.tts import TTSService
     from .core.logic.stories import StoryService
     from .core.logic.roblox import RobloxVideoService
@@ -88,15 +96,23 @@ except ImportError:
     from core.transport import Transport
     from core.logic.gift_map import load as load_gift_map, save as save_gift_map
     from core.logic.settings import (
+        MAX_GEMINI_KEYS,
         MAX_GROQ_KEYS,
         load as load_settings,
+        merge_gemini_keys,
         merge_groq_keys,
         public_settings,
         save as save_settings,
     )
     from core.logic.queue import ActionQueue
     from core.logic.processor import GiftProcessor
-    from core.logic.ai import AIService, groq_model_ids, groq_status
+    from core.logic.ai import (
+        AIService,
+        gemini_model_ids,
+        gemini_status,
+        groq_model_ids,
+        groq_status,
+    )
     from core.logic.tts import TTSService
     from core.logic.stories import StoryService
     from core.logic.roblox import RobloxVideoService
@@ -305,6 +321,9 @@ def create_app() -> FastAPI:
             ai_in["groq_keys"] = merge_groq_keys(
                 ai_in.get("groq_keys"), settings.get("ai", {}).get("groq_keys")
             )
+            ai_in["gemini_keys"] = merge_gemini_keys(
+                ai_in.get("gemini_keys"), settings.get("ai", {}).get("gemini_keys")
+            )
             raw["ai"] = ai_in
         settings = save_settings(SETTINGS_PATH, raw)
         ai.update_settings(settings.get("ai"))
@@ -378,6 +397,75 @@ def create_app() -> FastAPI:
         if not model:
             return JSONResponse(
                 {"ok": False, "error": "Agregá al menos una API key de Groq."}, status_code=400
+            )
+        sample = str(payload.get("prompt") or "").strip() or (
+            "Respondé en una frase corta: ¿qué se cocina hoy en el LIVE?"
+        )
+        try:
+            text = await ai.test({**(settings.get("ai") or {}), "model": model}, sample)
+            return JSONResponse({"ok": True, "model": model, "text": text})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
+
+    @app.get("/api/gemini/status")
+    async def gemini_status_endpoint() -> JSONResponse:
+        return JSONResponse({"ok": True, **await asyncio.to_thread(gemini_status)})
+
+    @app.post("/api/gemini/keys")
+    async def gemini_add_key(payload: Dict[str, Any]) -> JSONResponse:
+        global settings
+        name = str(payload.get("name") or "").strip()[:60]
+        key = str(payload.get("key") or "").strip()
+        if not name:
+            return JSONResponse(
+                {"ok": False, "error": "Ponele un nombre a la key."}, status_code=400
+            )
+        if not key:
+            return JSONResponse(
+                {"ok": False, "error": "Falta la API key de Gemini."}, status_code=400
+            )
+        current = [
+            dict(item)
+            for item in settings.get("ai", {}).get("gemini_keys") or []
+            if isinstance(item, dict) and str(item.get("name") or "").lower() != name.lower()
+        ]
+        if len(current) >= MAX_GEMINI_KEYS:
+            return JSONResponse(
+                {"ok": False, "error": f"Podés guardar hasta {MAX_GEMINI_KEYS} keys."},
+                status_code=400,
+            )
+        current.append({"name": name, "key": key})
+        ai_settings = dict(settings.get("ai") or {})
+        ai_settings["gemini_keys"] = current
+        settings = save_settings(SETTINGS_PATH, {**settings, "ai": ai_settings})
+        ai.update_settings(settings.get("ai"))
+        return JSONResponse({"ok": True, "gemini": gemini_status()})
+
+    @app.delete("/api/gemini/keys/{name}")
+    async def gemini_delete_key(name: str) -> JSONResponse:
+        global settings
+        clean = str(name or "").strip()
+        current = [
+            dict(item)
+            for item in settings.get("ai", {}).get("gemini_keys") or []
+            if isinstance(item, dict) and str(item.get("name") or "").lower() != clean.lower()
+        ]
+        ai_settings = dict(settings.get("ai") or {})
+        ai_settings["gemini_keys"] = current
+        settings = save_settings(SETTINGS_PATH, {**settings, "ai": ai_settings})
+        ai.update_settings(settings.get("ai"))
+        return JSONResponse({"ok": True, "gemini": gemini_status()})
+
+    @app.post("/api/gemini/test")
+    async def gemini_test(payload: Dict[str, Any]) -> JSONResponse:
+        model = str(payload.get("model") or "").strip()
+        if not model.startswith("gemini/"):
+            models = await asyncio.to_thread(gemini_model_ids)
+            model = models[0] if models else ""
+        if not model:
+            return JSONResponse(
+                {"ok": False, "error": "Agregá al menos una API key de Gemini."},
+                status_code=400,
             )
         sample = str(payload.get("prompt") or "").strip() or (
             "Respondé en una frase corta: ¿qué se cocina hoy en el LIVE?"

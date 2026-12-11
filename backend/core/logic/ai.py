@@ -24,9 +24,21 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from .settings import DEFAULT_AI, mask_key, normalize_ai, normalize_groq_keys
+    from .settings import (
+        DEFAULT_AI,
+        mask_key,
+        normalize_ai,
+        normalize_gemini_keys,
+        normalize_groq_keys,
+    )
 except ImportError:  # PyInstaller / direct script mode
-    from core.logic.settings import DEFAULT_AI, mask_key, normalize_ai, normalize_groq_keys
+    from core.logic.settings import (
+        DEFAULT_AI,
+        mask_key,
+        normalize_ai,
+        normalize_gemini_keys,
+        normalize_groq_keys,
+    )
 
 
 OLLAMA_INSTALL_URL = "https://ollama.com/download"
@@ -279,6 +291,308 @@ def _groq_chat_json(
             predict = min(8000, max(predict + 400, int(predict * 1.5)))
             time.sleep(0.5)
     raise RuntimeError(f"{last_error} (reintentos agotados en Groq)")
+
+
+# Gemini is a cloud provider as well: the "gemini/" prefix keeps it inside the
+# same model fields, so every tab offers it once a key is configured.
+GEMINI_PREFIX = "gemini/"
+GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_MODELS_TTL = 600.0
+GEMINI_FALLBACK_MODELS: Tuple[str, ...] = (
+    "gemini-2.5-flash",
+    "gemini-2.5-pro",
+    "gemini-2.0-flash",
+)
+
+_gemini_lock = threading.Lock()
+_gemini_entries: List[Dict[str, str]] = []
+_gemini_cursor = 0
+_gemini_cache: Dict[str, Any] = {"at": 0.0, "models": []}
+_gemini_cooldown: Dict[int, float] = {}
+GEMINI_KEY_COOLDOWN = 60.0
+
+
+class _GeminiKeyError(Exception):
+    """This key is invalid, out of quota or the request failed for it."""
+
+
+def is_gemini_model(model: Any) -> bool:
+    return str(model or "").strip().lower().startswith(GEMINI_PREFIX)
+
+
+def _gemini_id(model: Any) -> str:
+    text = str(model or "").strip()
+    return text[len(GEMINI_PREFIX):].strip() if is_gemini_model(text) else text
+
+
+def set_gemini_keys(raw: Any) -> None:
+    """Publish the configured keys to every AI caller (thread-safe)."""
+    global _gemini_entries, _gemini_cursor
+    entries = normalize_gemini_keys(raw)
+    with _gemini_lock:
+        if entries != _gemini_entries:
+            _gemini_entries = entries
+            _gemini_cursor = 0
+            _gemini_cache["at"] = 0.0
+            _gemini_cache["models"] = []
+            valid = {hash(item["key"]) for item in entries}
+            for key in list(_gemini_cooldown):
+                if key not in valid:
+                    _gemini_cooldown.pop(key, None)
+
+
+def gemini_entries() -> List[Dict[str, str]]:
+    with _gemini_lock:
+        return [dict(item) for item in _gemini_entries]
+
+
+def _gemini_candidates() -> List[Dict[str, str]]:
+    """Keys in round-robin order, so load is spread across all of them."""
+    global _gemini_cursor
+    with _gemini_lock:
+        entries = [dict(item) for item in _gemini_entries]
+        if not entries:
+            raise RuntimeError(
+                "No hay API keys de Gemini. Agregá una en Ajustes · Gemini (API)."
+            )
+        now = time.time()
+        ready = [
+            item
+            for item in entries
+            if float(_gemini_cooldown.get(hash(item["key"]), 0.0)) <= now
+        ]
+        pool = ready or entries
+        start = _gemini_cursor % len(pool)
+        _gemini_cursor = (start + 1) % len(pool)
+    return [pool[(start + index) % len(pool)] for index in range(len(pool))]
+
+
+def _rest_gemini_key(key: str) -> None:
+    with _gemini_lock:
+        _gemini_cooldown[hash(key)] = time.time() + GEMINI_KEY_COOLDOWN
+
+
+def _gemini_http(
+    path: str,
+    key: str,
+    payload: Optional[Dict[str, Any]] = None,
+    timeout: float = 60.0,
+) -> Dict[str, Any]:
+    url = GEMINI_API_URL + path
+    data = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "x-goog-api-key": key,
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": "TikTokLiveBot/1.0",
+        },
+        method="GET" if data is None else "POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            error = json.loads(exc.read().decode("utf-8")).get("error") or {}
+            detail = str(error.get("message") or "")
+        except Exception:
+            detail = ""
+        message = f"Gemini respondió {exc.code}: {detail or exc.reason}"
+        invalid = "api key not valid" in detail.lower() or "api_key_invalid" in detail.lower()
+        if invalid or exc.code in (401, 403, 408, 409, 429) or exc.code >= 500:
+            raise _GeminiKeyError(message) from exc
+        raise RuntimeError(message) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Sin conexión con Gemini: {exc.reason}") from exc
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Gemini devolvió una respuesta inválida.") from exc
+
+
+def _fetch_gemini_models(entries: List[Dict[str, str]]) -> List[str]:
+    for entry in entries:
+        try:
+            data = _gemini_http("/models?pageSize=100", entry["key"], timeout=6.0)
+        except Exception:
+            continue
+        names = []
+        for item in data.get("models") or []:
+            if not isinstance(item, dict):
+                continue
+            methods = item.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            name = str(item.get("name") or "").strip()
+            if name.startswith("models/"):
+                name = name[len("models/"):]
+            low = name.lower()
+            if not name or any(
+                word in low for word in ("embedding", "aqa", "image", "tts", "audio", "live")
+            ):
+                continue
+            if name not in names:
+                names.append(name)
+        if names:
+            return sorted(names)
+    return []
+
+
+def gemini_model_ids() -> List[str]:
+    """Gemini models ready for the pickers, prefixed with `gemini/`."""
+    entries = gemini_entries()
+    if not entries:
+        return []
+    now = time.time()
+    with _gemini_lock:
+        cached = list(_gemini_cache["models"])
+        fresh = now - float(_gemini_cache["at"] or 0.0) < GEMINI_MODELS_TTL
+    if cached and fresh:
+        return cached
+    names = _fetch_gemini_models(entries) or list(GEMINI_FALLBACK_MODELS)
+    models = [GEMINI_PREFIX + name for name in names]
+    with _gemini_lock:
+        _gemini_cache["at"] = now
+        _gemini_cache["models"] = models
+    return models
+
+
+def gemini_status() -> Dict[str, Any]:
+    entries = gemini_entries()
+    return {
+        "configured": bool(entries),
+        "keys": [{"name": item["name"], "masked": mask_key(item["key"])} for item in entries],
+        "models": gemini_model_ids(),
+    }
+
+
+def _gemini_text(data: Dict[str, Any]) -> str:
+    candidates = data.get("candidates") or []
+    content = (candidates[0].get("content") if candidates else {}) or {}
+    parts = content.get("parts") if isinstance(content, dict) else []
+    text = "".join(
+        str(part.get("text") or "") for part in (parts or []) if isinstance(part, dict)
+    ).strip()
+    if not text:
+        blocked = str((data.get("promptFeedback") or {}).get("blockReason") or "")
+        if blocked:
+            raise RuntimeError(f"Gemini bloqueó la respuesta ({blocked}).")
+    return text
+
+
+def _gemini_complete(
+    model: str,
+    messages: List[Dict[str, str]],
+    *,
+    timeout: float,
+    max_tokens: int,
+    temperature: float,
+    json_mode: bool = False,
+) -> str:
+    """One completion, rotating keys until one accepts the request."""
+    system = "\n\n".join(
+        str(message.get("content") or "")
+        for message in messages
+        if message.get("role") == "system"
+    ).strip()
+    contents = []
+    for message in messages:
+        role = str(message.get("role") or "user")
+        if role == "system":
+            continue
+        contents.append(
+            {
+                "role": "model" if role == "assistant" else "user",
+                "parts": [{"text": str(message.get("content") or "")}],
+            }
+        )
+    generation: Dict[str, Any] = {
+        "temperature": temperature,
+        "maxOutputTokens": max(64, int(max_tokens)),
+    }
+    if json_mode:
+        generation["responseMimeType"] = "application/json"
+    payload: Dict[str, Any] = {
+        "contents": contents or [{"role": "user", "parts": [{"text": ""}]}],
+        "generationConfig": generation,
+    }
+    if system:
+        payload["systemInstruction"] = {"parts": [{"text": system}]}
+    errors: List[str] = []
+    for entry in _gemini_candidates():
+        try:
+            data = _gemini_http(
+                f"/models/{_gemini_id(model)}:generateContent",
+                entry["key"],
+                payload,
+                timeout,
+            )
+        except _GeminiKeyError as exc:
+            errors.append(f'{entry["name"]}: {exc}')
+            _rest_gemini_key(entry["key"])
+            continue
+        return _gemini_text(data)
+    detail = "; ".join(errors[-4:]) or "sin detalle"
+    raise RuntimeError(f"Gemini falló con todas las keys configuradas: {detail}")
+
+
+def _gemini_chat_json(
+    model: str,
+    system: str,
+    user: str,
+    *,
+    timeout: float,
+    max_tokens: int,
+    temperature: float,
+    attempts: int,
+) -> Dict[str, Any]:
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+    predict = max(64, int(max_tokens))
+    last_error: Optional[Exception] = None
+    for attempt in range(max(1, attempts)):
+        content = _gemini_complete(
+            model,
+            messages,
+            timeout=timeout,
+            max_tokens=predict,
+            temperature=temperature,
+            json_mode=True,
+        )
+        try:
+            return json_object(content)
+        except RuntimeError as exc:
+            last_error = exc
+            if attempt + 1 >= attempts:
+                break
+            messages = messages + [
+                {"role": "assistant", "content": str(content or "")[:4000]},
+                {"role": "user", "content": JSON_RETRY_NOTE},
+            ]
+            predict = min(8000, max(predict + 400, int(predict * 1.5)))
+            time.sleep(0.5)
+    raise RuntimeError(f"{last_error} (reintentos agotados en Gemini)")
+
+
+def resolve_model(provider: Any, model: Any) -> str:
+    """Model name for the chosen provider; a prefix already present wins."""
+    text = str(model or "").strip()
+    if is_groq_model(text) or is_gemini_model(text):
+        return text
+    key = str(provider or "local").strip().lower()
+    if key == "groq":
+        if text and ":" not in text and "/" not in text:
+            return GROQ_PREFIX + text
+        return GROQ_PREFIX + GROQ_FALLBACK_MODELS[0]
+    if key == "gemini":
+        if text.lower().startswith("gemini"):
+            return GEMINI_PREFIX + text
+        return GEMINI_PREFIX + GEMINI_FALLBACK_MODELS[0]
+    return text
 
 
 def _no_window_flags() -> int:
@@ -549,6 +863,16 @@ def chat_json(
             temperature=temperature,
             attempts=attempts,
         )
+    if is_gemini_model(model):
+        return _gemini_chat_json(
+            model,
+            system,
+            user,
+            timeout=timeout,
+            max_tokens=max_tokens,
+            temperature=temperature,
+            attempts=attempts,
+        )
 
     url = str(base_url).rstrip("/") + "/api/chat"
     messages = [
@@ -658,7 +982,12 @@ class AIService:
 
     def update_settings(self, raw: Any) -> None:
         self.settings = normalize_ai(raw)
+        # The provider in Ajustes decides the prefix of the configured model.
+        self.settings["model"] = resolve_model(
+            self.settings.get("provider"), self.settings.get("model")
+        )
         set_groq_keys(self.settings.get("groq_keys"))
+        set_gemini_keys(self.settings.get("gemini_keys"))
 
     async def start(self) -> None:
         if self.task is not None and not self.task.done():
@@ -831,6 +1160,15 @@ class AIService:
                 temperature=float(cfg["temperature"]),
             )
             return {"message": {"content": text}}
+        if is_gemini_model(cfg.get("model")):
+            text = _gemini_complete(
+                cfg["model"],
+                messages,
+                timeout=float(cfg["timeout"]),
+                max_tokens=int(cfg["max_tokens"]),
+                temperature=float(cfg["temperature"]),
+            )
+            return {"message": {"content": text}}
         url = str(cfg["base_url"]).rstrip("/") + "/api/chat"
         payload = {
             "model": cfg["model"],
@@ -855,6 +1193,7 @@ class AIService:
 
     async def test(self, raw_ai: Any = None, prompt: Optional[str] = None) -> str:
         cfg = normalize_ai(raw_ai if isinstance(raw_ai, dict) else self.settings)
+        cfg["model"] = resolve_model(cfg.get("provider"), cfg.get("model"))
         sample = prompt or (
             'Comentario de @test: "¡Hola! ¿Qué se cocina hoy?"\n'
             "Respondé como el co-host, en una o dos frases."
@@ -928,6 +1267,7 @@ class AIService:
             "install_url": OLLAMA_INSTALL_URL,
             "pull": self.pull_status(),
             "groq": groq_status(),
+            "gemini": gemini_status(),
         }
 
     def status(self) -> Dict[str, Any]:
@@ -941,6 +1281,8 @@ class AIService:
             "queue": self.queue.qsize() if self.queue is not None else 0,
             "pull": self.pull_status(),
             "groq": groq_status(),
+            "gemini": gemini_status(),
+            "provider": self.settings.get("provider") or "local",
         }
 
     def open_install_page(self) -> None:

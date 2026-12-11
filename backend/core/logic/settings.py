@@ -20,8 +20,12 @@ DEFAULT_AI: Dict[str, Any] = {
     "enabled": False,
     "base_url": "http://127.0.0.1:11434",
     "model": "nemotron-3.5-bolt:e4b",
+    # Which provider answers: "local" (Ollama), "groq" or "gemini".
+    "provider": "local",
     # Groq keys live in the engine only: the UI gets names and a masked hint.
     "groq_keys": [],
+    # Gemini keys follow the same rule: stored here, masked in the UI.
+    "gemini_keys": [],
     "system_prompt": (
         "Sos el co-host conversacional de un LIVE de TikTok. Respondé en español "
         "rioplatense, en 1 o 2 frases cortas, con humor y sin markdown. Leé el "
@@ -88,6 +92,8 @@ def _clamp(value: Any, low: float, high: float, fallback: float) -> float:
 
 
 MAX_GROQ_KEYS = 16
+MAX_GEMINI_KEYS = 16
+AI_PROVIDERS = ["local", "groq", "gemini"]
 
 
 def clean_groq_key(value: Any) -> str:
@@ -95,7 +101,7 @@ def clean_groq_key(value: Any) -> str:
     return "".join(str(value or "").split())[:200]
 
 
-def normalize_groq_keys(raw: Any) -> list:
+def normalize_groq_keys(raw: Any, label: str = "Groq") -> list:
     """Keep only usable {name, key} pairs, with a unique name per entry."""
     if not isinstance(raw, (list, tuple)):
         return []
@@ -104,7 +110,7 @@ def normalize_groq_keys(raw: Any) -> list:
     for index, item in enumerate(raw):
         if not isinstance(item, dict):
             continue
-        name = str(item.get("name") or "").strip()[:60] or f"Groq {index + 1}"
+        name = str(item.get("name") or "").strip()[:60] or f"{label} {index + 1}"
         key = clean_groq_key(item.get("key"))
         if not key or name.lower() in seen:
             continue
@@ -115,14 +121,18 @@ def normalize_groq_keys(raw: Any) -> list:
     return out
 
 
-def merge_groq_keys(incoming: Any, existing: Any) -> list:
+def normalize_gemini_keys(raw: Any) -> list:
+    return normalize_groq_keys(raw, "Gemini")
+
+
+def merge_groq_keys(incoming: Any, existing: Any, label: str = "Groq") -> list:
     """Apply the UI list over the stored keys.
 
     Entries without a key are masked copies: keep the stored secret. Entries
     missing from the incoming list are also kept, because the UI may be showing
     settings loaded before a new key was added.
     """
-    old = normalize_groq_keys(existing)
+    old = normalize_groq_keys(existing, label)
     if not isinstance(incoming, (list, tuple)):
         return old
     order = [item["name"].lower() for item in old]
@@ -130,7 +140,7 @@ def merge_groq_keys(incoming: Any, existing: Any) -> list:
     for index, item in enumerate(incoming):
         if not isinstance(item, dict):
             continue
-        name = str(item.get("name") or "").strip()[:60] or f"Groq {index + 1}"
+        name = str(item.get("name") or "").strip()[:60] or f"{label} {index + 1}"
         low = name.lower()
         if item.get("remove") or item.get("delete"):
             by_name.pop(low, None)
@@ -144,6 +154,10 @@ def merge_groq_keys(incoming: Any, existing: Any) -> list:
             order.append(low)
         by_name[low] = {"name": name, "key": key}
     return [by_name[low] for low in order if low in by_name][:MAX_GROQ_KEYS]
+
+
+def merge_gemini_keys(incoming: Any, existing: Any) -> list:
+    return merge_groq_keys(incoming, existing, "Gemini")
 
 
 def mask_key(key: Any) -> str:
@@ -163,6 +177,10 @@ def normalize_ai(raw: Any) -> Dict[str, Any]:
     model = str(data.get("model") or "").strip()[:200] or DEFAULT_AI["model"]
     prompt = str(data.get("system_prompt") or "").strip()[:4000] or DEFAULT_AI["system_prompt"]
 
+    provider = str(data.get("provider") or "local").strip().lower()
+    if provider not in AI_PROVIDERS:
+        provider = "local"
+
     respond = data.get("respond_to")
     if not isinstance(respond, list):
         respond = DEFAULT_AI["respond_to"]
@@ -176,7 +194,9 @@ def normalize_ai(raw: Any) -> Dict[str, Any]:
         "enabled": bool(data.get("enabled", False)),
         "base_url": base_url[:300],
         "model": model,
+        "provider": provider,
         "groq_keys": normalize_groq_keys(data.get("groq_keys")),
+        "gemini_keys": normalize_gemini_keys(data.get("gemini_keys")),
         "system_prompt": prompt,
         "temperature": _clamp(data.get("temperature"), 0.0, 2.0, 0.7),
         "max_tokens": int(_clamp(data.get("max_tokens"), 16, 1024, 120)),
@@ -269,17 +289,18 @@ def public_settings(data: Dict[str, Any]) -> Dict[str, Any]:
         "has_sign_api_key": bool(str(tiktok.get("sign_api_key") or "").strip()),
     }
     ai = out.get("ai") if isinstance(out.get("ai"), dict) else {}
-    keys = ai.get("groq_keys") if isinstance(ai.get("groq_keys"), list) else []
-    ai["groq_keys"] = [
-        {
-            "name": str(item.get("name") or ""),
-            "has_key": True,
-            "masked": mask_key(item.get("key")),
-        }
-        for item in keys
-        if isinstance(item, dict)
-    ]
-    ai["has_groq_keys"] = bool(ai["groq_keys"])
+    for field in ("groq_keys", "gemini_keys"):
+        keys = ai.get(field) if isinstance(ai.get(field), list) else []
+        ai[field] = [
+            {
+                "name": str(item.get("name") or ""),
+                "has_key": True,
+                "masked": mask_key(item.get("key")),
+            }
+            for item in keys
+            if isinstance(item, dict)
+        ]
+        ai["has_" + field] = bool(ai[field])
     out["ai"] = ai
     return out
 
