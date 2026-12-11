@@ -33,8 +33,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 try:
     from .ai import chat_json, get_json
+    from .supertonic import default_model_dir as supertonic_models_dir, is_ready as supertonic_ready
 except ImportError:  # PyInstaller / direct script mode
     from core.logic.ai import chat_json, get_json
+    from core.logic.supertonic import default_model_dir as supertonic_models_dir, is_ready as supertonic_ready
 
 WORDS_PER_SECOND = 4.3
 MAX_SECONDS = 150
@@ -69,21 +71,6 @@ def voice_label(voice_id: str) -> str:
         if v["id"] == voice_id:
             return v["label"]
     return voice_id or "voz gratuita"
-
-
-# The local Supertonic voice needs these files. Same names as town_engine/audio_tools/make_voice.py.
-SUPERTONIC_ONNX = ("duration_predictor.onnx", "text_encoder.onnx", "vector_estimator.onnx", "vocoder.onnx")
-
-
-def supertonic_models_dir() -> Path:
-    base = os.getenv("APPDATA") or str(Path.home())
-    return Path(base) / "TikTokLiveDesktop" / "models" / "supertonic"
-
-
-def supertonic_ready() -> bool:
-    """True when the local voice model is already on this computer."""
-    onnx = supertonic_models_dir() / "onnx"
-    return all((onnx / name).exists() for name in SUPERTONIC_ONNX)
 
 
 def voice_progress(line: str) -> Optional[Tuple[str, str, int]]:
@@ -2775,6 +2762,8 @@ class RobloxVideoService:
                 BLENDER=blender,
                 PATH=f"{Path(ffmpeg).parent};{os.getenv('PATH', '')}",
                 PYTHONUNBUFFERED="1",
+                # Same model folder as the app: the engine must not guess its own path.
+                SUPERTONIC_CACHE_DIR=str(supertonic_models_dir()),
             )
             py = self._town_python()
             seconds = video.get("seconds") or 45

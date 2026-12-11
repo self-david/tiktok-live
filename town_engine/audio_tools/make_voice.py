@@ -52,7 +52,10 @@ SUPERTONIC_FILES = ["duration_predictor.onnx", "text_encoder.onnx", "vector_esti
 
 
 def supertonic_dir():
-    """The local model folder: %APPDATA%/TikTokLiveDesktop/models/supertonic."""
+    """The local model folder. The app sets SUPERTONIC_CACHE_DIR; alone we use %APPDATA%."""
+    env = os.environ.get("SUPERTONIC_CACHE_DIR")
+    if env:
+        return env
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
     return os.path.join(base, "TikTokLiveDesktop", "models", "supertonic")
 

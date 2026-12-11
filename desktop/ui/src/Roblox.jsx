@@ -119,18 +119,27 @@ function StageProgress({ title, stage, nowSec, compact = false }) {
   );
 }
 
-function VoiceNotice({ voice, status }) {
-  if (!String(voice || "").toLowerCase().startsWith("sc-") || status?.supertonic_ready !== false) {
-    return null;
-  }
+function VoiceNotice({ voice, status, download, onDownload }) {
+  if (!String(voice || "").toLowerCase().startsWith("sc-")) return null;
+  const dl = download || {};
+  if (status?.supertonic_ready !== false && !dl.running) return null;
+  const mb = Math.round((dl.bytes || 0) / (1024 * 1024));
   return (
-    <p className="hint" style={{ marginTop: 4 }}>
-      La voz Supertonic es local. La primera vez baja el modelo (~400 MB) y necesita internet una vez.
-    </p>
+    <div className="hint" style={{ marginTop: 4 }}>
+      <p>La voz Supertonic es local. La primera vez baja el modelo (~400 MB) y necesita internet una vez.</p>
+      {dl.running ? (
+        <p>Bajando el modelo… {dl.percent || 0} % · {mb} MB de ~400 MB</p>
+      ) : (
+        <button type="button" className="btn btn--secondary btn--sm" onClick={() => onDownload && onDownload()}>
+          Bajar modelo ahora
+        </button>
+      )}
+      {dl.error ? <p className="error">{dl.error}</p> : null}
+    </div>
   );
 }
 
-function ConfigFields({ values, onChange, onModeChange, status }) {
+function ConfigFields({ values, onChange, onModeChange, status, download, onDownload }) {
   const characters = status?.characters || [];
   const musicList = status?.music || [];
   const voices = status?.voices || [];
@@ -214,7 +223,7 @@ function ConfigFields({ values, onChange, onModeChange, status }) {
         </label>
       </div>
 
-      <VoiceNotice voice={values.voice} status={status} />
+      <VoiceNotice voice={values.voice} status={status} download={download} onDownload={onDownload} />
 
       <div className="story-draft__row">
         <label className="field">
@@ -354,6 +363,7 @@ export default function Roblox({ enginePort, engine }) {
   const [draft, setDraft] = useState(null);
   const [modalMsg, setModalMsg] = useState("");
   const [newMsg, setNewMsg] = useState("");
+  const [modelDl, setModelDl] = useState(null);
 
   const [startingPlan, setStartingPlan] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -410,6 +420,33 @@ export default function Roblox({ enginePort, engine }) {
       return null;
     }
   };
+
+  const startSupertonicDownload = async () => {
+    try {
+      const response = await fetch(`${api}/api/roblox/supertonic/download`, { method: "POST" });
+      const data = await response.json();
+      setModelDl(data.ok ? data : { running: false, error: data.error || "No se pudo bajar el modelo." });
+    } catch {
+      setModelDl({ running: false, error: "No se pudo bajar el modelo." });
+    }
+  };
+
+  // Poll the Supertonic model download while it runs.
+  useEffect(() => {
+    if (!modelDl || !modelDl.running) return undefined;
+    const id = setInterval(async () => {
+      try {
+        const response = await fetch(`${api}/api/roblox/supertonic`, { cache: "no-store" });
+        const data = await response.json();
+        setModelDl(data);
+        if (!data.running) await loadStatus();
+      } catch {
+        /* the next tick tries again */
+      }
+    }, 1000);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modelDl && modelDl.running, api]);
 
   const loadItems = async () => {
     try {
@@ -1044,6 +1081,8 @@ export default function Roblox({ enginePort, engine }) {
                 onChange={setNewField}
                 onModeChange={setNewMode}
                 status={status}
+                download={modelDl}
+                onDownload={startSupertonicDownload}
               />
               {newMsg && <p className="error">{newMsg}</p>}
               <div className="actions actions--end">
@@ -1130,6 +1169,8 @@ export default function Roblox({ enginePort, engine }) {
                         onChange={editDraft}
                         onModeChange={editDraftMode}
                         status={status}
+                        download={modelDl}
+                        onDownload={startSupertonicDownload}
                       />
                       <div className="actions actions--end">
                         {modalMsg && <span className="hint">{modalMsg}</span>}
@@ -1337,7 +1378,12 @@ export default function Roblox({ enginePort, engine }) {
                     </label>
                   </div>
 
-                  <VoiceNotice voice={draft?.voice || form.voice} status={status} />
+                  <VoiceNotice
+                    voice={draft?.voice || form.voice}
+                    status={status}
+                    download={modelDl}
+                    onDownload={startSupertonicDownload}
+                  />
 
                   <label className="field" style={{ marginTop: 6 }}>
                     <span className="field__label">O subir tu propia grabación de voz (.mp3 / .wav)</span>

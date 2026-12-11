@@ -96,6 +96,7 @@ except ImportError:
     from core.logic.tts import TTSService
     from core.logic.stories import StoryService
     from core.logic.roblox import RobloxVideoService
+    from core.logic.supertonic import SupertonicModel
     from core.logic.assets import AssetService
     from core.adapters.tiktok import TikTokAdapter, TIKTOK_AVAILABLE
     from core.events import Action, Event, User
@@ -114,6 +115,8 @@ queue = ActionQueue(handler=_broadcast_action)
 processor = GiftProcessor(gift_map=gift_map, queue=queue, transport=transport)
 ai = AIService(transport=transport)
 tts = TTSService(models_dir=TTS_MODELS_DIR)
+# The Town engine reads the local voice model from models/supertonic (see supertonic.default_model_dir).
+supertonic_model = SupertonicModel()
 ai.attach_tts(tts)
 stories = StoryService(
     stories_dir=STORIES_DIR,
@@ -467,6 +470,17 @@ def create_app() -> FastAPI:
     @app.get("/api/roblox/status")
     async def roblox_status() -> JSONResponse:
         return JSONResponse(await asyncio.to_thread(roblox.status))
+
+    @app.get("/api/roblox/supertonic")
+    async def supertonic_voice_status() -> JSONResponse:
+        return JSONResponse(await asyncio.to_thread(supertonic_model.status))
+
+    @app.post("/api/roblox/supertonic/download")
+    async def supertonic_voice_download() -> JSONResponse:
+        try:
+            return JSONResponse({"ok": True, **await asyncio.to_thread(supertonic_model.start)})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
     @app.post("/api/roblox/install-blender")
     async def roblox_install_blender() -> JSONResponse:
