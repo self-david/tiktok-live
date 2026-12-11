@@ -4,7 +4,7 @@
     python audio_tools/make_voice.py <clip_dir> --provider kokoro --voice am_puck
     python audio_tools/make_voice.py --list [provider]          show some voices you can pick
 
-Three ways to make the voice (pick one in settings.json -> "voice" -> "provider"):
+Four ways to make the voice (pick one in settings.json -> "voice" -> "provider"):
 
     edge        FREE. Microsoft's online voices (no account, no key). Needs internet.     (default)
     kokoro      FREE. Runs on your own computer, works offline. Downloads ~340 MB the first time.
@@ -13,6 +13,8 @@ Three ways to make the voice (pick one in settings.json -> "voice" -> "provider"
     elevenlabs  The best voices. Needs an ElevenLabs key in keys.env (free plan: about 10 minutes a month).
 
 If the picked one fails, the free ones are tried next, so you always get a voice.
+Supertonic is the exception: it never falls back to an online voice, so the video stays offline or stops
+with a clear message.
 """
 import argparse
 import asyncio
@@ -121,12 +123,12 @@ def kokoro(text, voice, speed, out_dir):
 def supertonic(text, voice, speed, out_dir):
     from supertonic import TTS
     model_dir = supertonic_dir()
-    if not supertonic_ready():
-        print("downloading the free offline voice model (Supertonic, about 400 MB, one time only)...")
     name = (voice or "F1").upper()
     if name not in SUPERTONIC_VOICES:
         raise RuntimeError("unknown Supertonic voice %r (pick one of %s)"
                            % (voice, ", ".join(SUPERTONIC_VOICES)))
+    if not supertonic_ready():
+        print("downloading the free offline voice model (Supertonic, about 400 MB, one time only)...")
     tts = TTS(model=SUPERTONIC_MODEL, model_dir=model_dir, auto_download=True)
     style = tts.get_voice_style(voice_name=name)
     wav, _dur = tts.synthesize(text=text, voice_style=style, lang="es",
@@ -170,9 +172,9 @@ def make(clip, provider=None, voice=None, speed=None):
         if os.path.exists(os.path.join(out_dir, old)):
             os.remove(os.path.join(out_dir, old))
     # Edge also writes the word timings, so it is the fallback for the other voices.
-    # Supertonic stays local: if it fails, try the other offline voice, never the network.
+    # Supertonic stays local: no fallback. Kokoro is not installed with this app, and Edge needs internet.
     if provider == "supertonic":
-        order = [provider] + [p for p in ("kokoro",) if p != provider]
+        order = [provider]
     else:
         order = [provider] + [p for p in ("edge", "kokoro") if p != provider]
     for i, p in enumerate(order):
@@ -185,8 +187,9 @@ def make(clip, provider=None, voice=None, speed=None):
         except Exception as e:  # noqa: BLE001  (try the next free one)
             print("the %s voice did not work: %s" % (p, e))
     if provider == "supertonic":
-        sys.exit("No voice could be made. Check that 'pip install supertonic==1.3.1' worked. "
-                 "The model (about 400 MB) downloads once and lives in " + supertonic_dir())
+        sys.exit("No voice could be made. The local Supertonic voice does not fall back to an online voice. "
+                 "Check that 'pip install supertonic==1.3.1' worked and that the model is in " + supertonic_dir()
+                 + " (it downloads once, about 400 MB). To render with internet instead, pick a Microsoft voice.")
     sys.exit("No voice could be made. Check your internet, or record yourself and save it as "
              + os.path.join(out_dir, "vo_raw.mp3"))
 

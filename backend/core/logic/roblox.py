@@ -85,6 +85,19 @@ def supertonic_ready() -> bool:
     onnx = supertonic_models_dir() / "onnx"
     return all((onnx / name).exists() for name in SUPERTONIC_ONNX)
 
+
+def voice_progress(line: str) -> Optional[Tuple[str, str, int]]:
+    """Read one line of the town voice stage: (title, detail, percent), or None if nothing changed."""
+    low = line.lower()
+    if "downloading" in low and "supertonic" in low:
+        return ("Bajando el modelo de voz…",
+                "Voz: bajando el modelo local (~400 MB, solo la primera vez)…", 18)
+    if "voice made" in low:
+        return "Alineando palabras…", "Voz: audio listo · alineando palabras…", 24
+    if "words" in low and "final" in low:
+        return "Voz alineada", "Voz alineada (%s)" % line.strip()[:80], 29
+    return None
+
 MODES: List[Dict[str, Any]] = [
     {
         "id": "short",
@@ -2775,19 +2788,12 @@ class RobloxVideoService:
                 voice_cmd.append("--redo")
 
             def _on_voice_line(line: str) -> None:
-                low = line.lower()
-                if "downloading" in low and "supertonic" in low:
-                    m_txt = "Voz: bajando el modelo local (~400 MB, solo la primera vez)…"
-                    self._progress("voz", "Bajando el modelo de voz…", 18, phase="render", tab="render", detail=m_txt)
-                    self._update_stage(video_id, "render", status="running", step="voz", detail=m_txt, percent=18)
-                elif "voice made" in low:
-                    m_txt = "Voz: audio listo · alineando palabras…"
-                    self._progress("voz", "Alineando palabras…", 24, phase="render", tab="render", detail=m_txt)
-                    self._update_stage(video_id, "render", status="running", step="voz", detail=m_txt, percent=24)
-                elif "words" in low and "final" in low:
-                    m_txt = f"Voz alineada ({line.strip()[:80]})"
-                    self._progress("voz", "Voz alineada", 29, phase="render", tab="render", detail=m_txt)
-                    self._update_stage(video_id, "render", status="running", step="voz", detail=m_txt, percent=29)
+                upd = voice_progress(line)
+                if not upd:
+                    return
+                title, m_txt, pct = upd
+                self._progress("voz", title, pct, phase="render", tab="render", detail=m_txt)
+                self._update_stage(video_id, "render", status="running", step="voz", detail=m_txt, percent=pct)
 
             self._run_town_stream(py, root, voice_cmd, env, on_line=_on_voice_line)
 
