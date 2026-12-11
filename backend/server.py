@@ -68,13 +68,15 @@ try:
     from .core.transport import Transport
     from .core.logic.gift_map import load as load_gift_map, save as save_gift_map
     from .core.logic.settings import (
+        MAX_GROQ_KEYS,
         load as load_settings,
+        merge_groq_keys,
         public_settings,
         save as save_settings,
     )
     from .core.logic.queue import ActionQueue
     from .core.logic.processor import GiftProcessor
-    from .core.logic.ai import AIService
+    from .core.logic.ai import AIService, groq_model_ids, groq_status
     from .core.logic.tts import TTSService
     from .core.logic.stories import StoryService
     from .core.logic.roblox import RobloxVideoService
@@ -86,13 +88,15 @@ except ImportError:
     from core.transport import Transport
     from core.logic.gift_map import load as load_gift_map, save as save_gift_map
     from core.logic.settings import (
+        MAX_GROQ_KEYS,
         load as load_settings,
+        merge_groq_keys,
         public_settings,
         save as save_settings,
     )
     from core.logic.queue import ActionQueue
     from core.logic.processor import GiftProcessor
-    from core.logic.ai import AIService
+    from core.logic.ai import AIService, groq_model_ids, groq_status
     from core.logic.tts import TTSService
     from core.logic.stories import StoryService
     from core.logic.roblox import RobloxVideoService
@@ -125,7 +129,13 @@ stories = StoryService(
     tts=tts,
 )
 assets = AssetService(assets_dir=ASSETS_DIR)
-roblox = RobloxVideoService(videos_dir=ROBLOX_DIR, ai=ai, town_engine_dir=TOWN_ENGINE_DIR, assets=assets)
+roblox = RobloxVideoService(
+    videos_dir=ROBLOX_DIR,
+    ai=ai,
+    town_engine_dir=TOWN_ENGINE_DIR,
+    assets=assets,
+    templates_path=CONFIG_DIR / "roblox-templates.json",
+)
 
 # Adapter registry (managed by bot.py / endpoints)
 active_adapter: Dict[str, Any] = {
@@ -288,6 +298,14 @@ def create_app() -> FastAPI:
             key = str(settings.get("tiktok", {}).get("sign_api_key") or "")
         incoming["sign_api_key"] = key
         raw["tiktok"] = incoming
+        # Groq keys are never sent back in full: merge keeps the stored secrets.
+        ai_in = raw.get("ai")
+        if isinstance(ai_in, dict):
+            ai_in = dict(ai_in)
+            ai_in["groq_keys"] = merge_groq_keys(
+                ai_in.get("groq_keys"), settings.get("ai", {}).get("groq_keys")
+            )
+            raw["ai"] = ai_in
         settings = save_settings(SETTINGS_PATH, raw)
         ai.update_settings(settings.get("ai"))
         tts.update_settings(settings.get("tts"))
@@ -301,6 +319,74 @@ def create_app() -> FastAPI:
     @app.get("/api/ai/status")
     async def ai_status() -> JSONResponse:
         return JSONResponse(ai.status())
+
+    @app.get("/api/groq/status")
+    async def groq_status_endpoint() -> JSONResponse:
+        return JSONResponse({"ok": True, **await asyncio.to_thread(groq_status)})
+
+    @app.post("/api/groq/keys")
+    async def groq_add_key(payload: Dict[str, Any]) -> JSONResponse:
+        global settings
+        name = str(payload.get("name") or "").strip()[:60]
+        key = str(payload.get("key") or "").strip()
+        if not name:
+            return JSONResponse(
+                {"ok": False, "error": "Ponele un nombre a la key."}, status_code=400
+            )
+        if not key:
+            return JSONResponse(
+                {"ok": False, "error": "Falta la API key de Groq."}, status_code=400
+            )
+        current = [
+            dict(item)
+            for item in settings.get("ai", {}).get("groq_keys") or []
+            if isinstance(item, dict) and str(item.get("name") or "").lower() != name.lower()
+        ]
+        if len(current) >= MAX_GROQ_KEYS:
+            return JSONResponse(
+                {"ok": False, "error": f"Podés guardar hasta {MAX_GROQ_KEYS} keys."},
+                status_code=400,
+            )
+        current.append({"name": name, "key": key})
+        ai_settings = dict(settings.get("ai") or {})
+        ai_settings["groq_keys"] = current
+        settings = save_settings(SETTINGS_PATH, {**settings, "ai": ai_settings})
+        ai.update_settings(settings.get("ai"))
+        return JSONResponse({"ok": True, "groq": groq_status()})
+
+    @app.delete("/api/groq/keys/{name}")
+    async def groq_delete_key(name: str) -> JSONResponse:
+        global settings
+        clean = str(name or "").strip()
+        current = [
+            dict(item)
+            for item in settings.get("ai", {}).get("groq_keys") or []
+            if isinstance(item, dict) and str(item.get("name") or "").lower() != clean.lower()
+        ]
+        ai_settings = dict(settings.get("ai") or {})
+        ai_settings["groq_keys"] = current
+        settings = save_settings(SETTINGS_PATH, {**settings, "ai": ai_settings})
+        ai.update_settings(settings.get("ai"))
+        return JSONResponse({"ok": True, "groq": groq_status()})
+
+    @app.post("/api/groq/test")
+    async def groq_test(payload: Dict[str, Any]) -> JSONResponse:
+        model = str(payload.get("model") or "").strip()
+        if not model:
+            models = await asyncio.to_thread(groq_model_ids)
+            model = models[0] if models else ""
+        if not model:
+            return JSONResponse(
+                {"ok": False, "error": "Agregá al menos una API key de Groq."}, status_code=400
+            )
+        sample = str(payload.get("prompt") or "").strip() or (
+            "Respondé en una frase corta: ¿qué se cocina hoy en el LIVE?"
+        )
+        try:
+            text = await ai.test({**(settings.get("ai") or {}), "model": model}, sample)
+            return JSONResponse({"ok": True, "model": model, "text": text})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
     @app.get("/api/ollama/status")
     async def ollama_status(base_url: str | None = None) -> JSONResponse:
@@ -479,6 +565,28 @@ def create_app() -> FastAPI:
     async def supertonic_voice_download() -> JSONResponse:
         try:
             return JSONResponse({"ok": True, **await asyncio.to_thread(supertonic_model.start)})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.get("/api/roblox/templates")
+    async def roblox_templates() -> JSONResponse:
+        return JSONResponse(
+            {"ok": True, "templates": await asyncio.to_thread(roblox.templates)}
+        )
+
+    @app.post("/api/roblox/templates")
+    async def roblox_save_template(payload: Dict[str, Any]) -> JSONResponse:
+        try:
+            item = await asyncio.to_thread(roblox.save_template, payload)
+            return JSONResponse({"ok": True, "template": item, "templates": roblox.templates()})
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+    @app.delete("/api/roblox/templates/{template_id}")
+    async def roblox_delete_template(template_id: str) -> JSONResponse:
+        try:
+            ok = await asyncio.to_thread(roblox.delete_template, template_id)
+            return JSONResponse({"ok": ok, "templates": roblox.templates()})
         except Exception as exc:
             return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 

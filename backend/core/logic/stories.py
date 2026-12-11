@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 try:
-    from .ai import chat_json, get_json
+    from .ai import chat_json, get_json, groq_model_ids
     from .settings import TTS_VOICES
     from .story_rules import (
         CATEGORIES as DEFAULT_CATEGORIES,
@@ -41,7 +41,7 @@ try:
         is_narrator_name,
     )
 except ImportError:  # PyInstaller / direct script mode
-    from core.logic.ai import chat_json, get_json
+    from core.logic.ai import chat_json, get_json, groq_model_ids
     from core.logic.settings import TTS_VOICES
     from core.logic.story_rules import (
         CATEGORIES as DEFAULT_CATEGORIES,
@@ -605,11 +605,12 @@ class StoryService:
         return str(settings.get("base_url") or "http://127.0.0.1:11434").rstrip("/")
 
     def installed_models(self) -> List[str]:
+        names = set(groq_model_ids())
         try:
             data = get_json(self.base_url() + "/api/tags", 4.0)
         except Exception:
-            return []
-        names = {
+            return sorted(names)
+        names |= {
             _text(item.get("name") or item.get("model"), 120)
             for item in data.get("models") or []
             if isinstance(item, dict)

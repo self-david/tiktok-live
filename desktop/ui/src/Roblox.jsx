@@ -301,7 +301,7 @@ function ConfigFields({ values, onChange, onModeChange, status, download, onDown
 
       <div className="story-draft__row">
         <label className="field">
-          <span className="field__label">Modelo Guionista (Ollama)</span>
+          <span className="field__label">Modelo Guionista (Ollama / Groq)</span>
           <select
             className="input"
             value={values.model || ""}
@@ -317,7 +317,7 @@ function ConfigFields({ values, onChange, onModeChange, status, download, onDown
         </label>
 
         <label className="field">
-          <span className="field__label">Modelo Director JSON</span>
+          <span className="field__label">Modelo Director JSON (Ollama / Groq)</span>
           <select
             className="input"
             value={values.director_model || ""}
@@ -354,6 +354,10 @@ export default function Roblox({ enginePort, engine }) {
   const [items, setItems] = useState([]);
   const [form, setForm] = useState(EMPTY_FORM);
   const [newModalOpen, setNewModalOpen] = useState(false);
+  const [templateModal, setTemplateModal] = useState(false);
+  const [templateForm, setTemplateForm] = useState({ label: "", brief: "" });
+  const [templateMsg, setTemplateMsg] = useState("");
+  const [templateBusy, setTemplateBusy] = useState(false);
 
   const [projectModalId, setProjectModalId] = useState(null);
   const [modalTab, setModalTab] = useState("idea");
@@ -455,6 +459,63 @@ export default function Roblox({ enginePort, engine }) {
       setItems(data.items || []);
     } catch {
       setItems([]);
+    }
+  };
+
+  const saveTemplate = async () => {
+    const label = templateForm.label.trim();
+    const brief = templateForm.brief.trim();
+    if (!label || !brief) {
+      setTemplateMsg("Completá el nombre y la consigna.");
+      return;
+    }
+    setTemplateBusy(true);
+    setTemplateMsg("");
+    try {
+      const response = await fetch(`${api}/api/roblox/templates`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label, brief }),
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setTemplateMsg(data.error || "No se pudo guardar la plantilla.");
+        return;
+      }
+      setStatus((prev) => (prev ? { ...prev, templates: data.templates || prev.templates } : prev));
+      setForm((prev) => ({ ...prev, template: data.template?.id || prev.template }));
+      setTemplateForm({ label: "", brief: "" });
+      setTemplateMsg(`Plantilla «${data.template?.label || label}» guardada.`);
+    } catch {
+      setTemplateMsg("El motor local no responde.");
+    } finally {
+      setTemplateBusy(false);
+    }
+  };
+
+  const removeTemplate = async (id) => {
+    setTemplateBusy(true);
+    setTemplateMsg("");
+    try {
+      const response = await fetch(`${api}/api/roblox/templates/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      const data = await response.json();
+      if (!data.ok) {
+        setTemplateMsg("Solo se pueden borrar las plantillas creadas por vos.");
+        return;
+      }
+      setStatus((prev) => (prev ? { ...prev, templates: data.templates || prev.templates } : prev));
+      setForm((prev) =>
+        (data.templates || []).some((item) => item.id === prev.template)
+          ? prev
+          : { ...prev, template: "regla" }
+      );
+      setTemplateMsg("Plantilla borrada.");
+    } catch {
+      setTemplateMsg("El motor local no responde.");
+    } finally {
+      setTemplateBusy(false);
     }
   };
 
@@ -595,12 +656,13 @@ export default function Roblox({ enginePort, engine }) {
     const onKey = (e) => {
       if (e.key !== "Escape") return;
       if (zoomSheet) setZoomSheet("");
+      else if (templateModal) setTemplateModal(false);
       else if (newModalOpen) setNewModalOpen(false);
       else if (projectModalId) setProjectModalId(null);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [zoomSheet, newModalOpen, projectModalId]);
+  }, [zoomSheet, templateModal, newModalOpen, projectModalId]);
 
   const installBlender = async () => {
     try {
@@ -849,7 +911,7 @@ export default function Roblox({ enginePort, engine }) {
           <div>
             <h2 style={{ margin: 0 }}>Videos Roblox «En este pueblo…»</h2>
             <p className="hint" style={{ margin: "4px 0 10px" }}>
-              Generá historias verticales con Ollama local y el motor 3D integrado.
+              Generá historias verticales con Ollama local o Groq y el motor 3D integrado.
             </p>
             <div className="roblox-health" style={{ marginBottom: 0 }}>
               <span className={`pill pill--sm ${engine === "ok" ? "pill--ok" : "pill--bad"}`}>
@@ -870,20 +932,31 @@ export default function Roblox({ enginePort, engine }) {
               </span>
               <span className={`pill pill--sm ${(status?.models || []).length > 0 ? "pill--ok" : "pill--bad"}`}>
                 <i className={`dot dot--${(status?.models || []).length > 0 ? "ok" : "bad"}`} />
-                Ollama {(status?.models || []).length > 0 ? `${status.models.length} modelo(s)` : "sin modelos"}
+                Modelos {(status?.models || []).length > 0 ? `${status.models.length}` : "sin modelos"}
               </span>
             </div>
           </div>
 
-          <button
-            className="btn btn--primary btn--lg"
-            onClick={() => {
-              setNewMsg("");
-              setNewModalOpen(true);
-            }}
-          >
-            + Nuevo video
-          </button>
+          <div className="actions">
+            <button
+              className="btn btn--ghost"
+              onClick={() => {
+                setTemplateMsg("");
+                setTemplateModal(true);
+              }}
+            >
+              Plantillas
+            </button>
+            <button
+              className="btn btn--primary btn--lg"
+              onClick={() => {
+                setNewMsg("");
+                setNewModalOpen(true);
+              }}
+            >
+              + Nuevo video
+            </button>
+          </div>
         </div>
 
         {!engineInfo.blender && (
@@ -1099,6 +1172,84 @@ export default function Roblox({ enginePort, engine }) {
                     : running
                       ? "Ya hay otro trabajo en ejecución"
                       : "Guardar y generar guion"}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de plantillas: crear y borrar consignas propias del pueblo */}
+      {templateModal && (
+        <div className="modal" onClick={() => setTemplateModal(false)}>
+          <div className="modal__panel modal__panel--narrow" onClick={(e) => e.stopPropagation()}>
+            <div className="modal__head">
+              <div>
+                <h2>Plantillas del Roblox</h2>
+                <p className="hint">
+                  La consigna guía al Arquitecto. Las plantillas propias se guardan en el motor y
+                  aparecen en el selector de cada proyecto.
+                </p>
+              </div>
+              <button className="btn btn--ghost btn--sm" onClick={() => setTemplateModal(false)}>
+                Cerrar
+              </button>
+            </div>
+            <div className="modal__body">
+              {(status?.templates || []).map((item) => {
+                const builtin = !item.custom;
+                return (
+                  <div className="map__row" key={item.id}>
+                    <div style={{ flex: 1 }}>
+                      <strong>{item.label}</strong>
+                      <p className="hint" style={{ margin: "2px 0 0" }}>{item.brief}</p>
+                    </div>
+                    {builtin ? (
+                      <span className="tag">incluida</span>
+                    ) : (
+                      <button
+                        className="btn btn--danger btn--sm"
+                        onClick={() => removeTemplate(item.id)}
+                        disabled={templateBusy}
+                      >
+                        Borrar
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              <label className="field">
+                <span className="field__label">Nombre de la plantilla</span>
+                <input
+                  className="input"
+                  value={templateForm.label}
+                  placeholder="Ej: Regla del espejo"
+                  onChange={(event) =>
+                    setTemplateForm((prev) => ({ ...prev, label: event.target.value }))
+                  }
+                />
+              </label>
+              <label className="field">
+                <span className="field__label">Consigna para el Arquitecto</span>
+                <textarea
+                  className="input ai-textarea"
+                  value={templateForm.brief}
+                  placeholder="Una regla nueva del pueblo, qué pasa si se rompe y cómo reaccionan los vecinos."
+                  onChange={(event) =>
+                    setTemplateForm((prev) => ({ ...prev, brief: event.target.value }))
+                  }
+                />
+              </label>
+
+              {templateMsg && <p className="hint">{templateMsg}</p>}
+              <div className="actions actions--end">
+                <button
+                  className="btn btn--primary btn--sm"
+                  onClick={saveTemplate}
+                  disabled={templateBusy}
+                >
+                  {templateBusy ? "Guardando…" : "Crear plantilla"}
                 </button>
               </div>
             </div>
